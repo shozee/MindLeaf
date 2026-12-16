@@ -15,7 +15,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -45,21 +48,23 @@ jobs:
       - name: Build MindLeaf PWA
         env:
           VITE_BASE_PATH: ${{ steps.basepath.outputs.base }}
-          VITE_ONEDRIVE_CLIENT_ID: ${{ vars.VITE_ONEDRIVE_CLIENT_ID || secrets.VITE_ONEDRIVE_CLIENT_ID }}
-        run: npm run build
+          FROM_VAR: ${{ vars.VITE_ONEDRIVE_CLIENT_ID }}
+          FROM_SECRET: ${{ secrets.VITE_ONEDRIVE_CLIENT_ID }}
+        run: |
+          CLIENT_ID="${FROM_VAR:-$FROM_SECRET}"
+          CLIENT_ID="$(printf '%s' "$CLIENT_ID" | tr -d '\r\n ')"
+          if [ -n "$CLIENT_ID" ]; then
+            echo "OneDrive Client ID detected (length: ${#CLIENT_ID})"
+          else
+            echo "::warning::VITE_ONEDRIVE_CLIENT_ID is empty! Set it under Repository or github-pages Environment Variables/Secrets."
+          fi
+          VITE_ONEDRIVE_CLIENT_ID="$CLIENT_ID" npm run build
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
           path: ./dist
 
-  deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
-    needs: build
-    steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
