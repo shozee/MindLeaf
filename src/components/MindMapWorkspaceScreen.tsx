@@ -1,0 +1,799 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  FileText,
+  FolderOpen,
+  GitFork,
+  Maximize2,
+  Network,
+  Undo2,
+} from 'lucide-react';
+import {
+  DEFAULT_CHILD_TEXT,
+  DEFAULT_ROOT_TEXT,
+  MAX_NODES,
+  MAX_UNDO_STEPS,
+  type DropTarget,
+  type LayoutMode,
+  type LocalFileFormat,
+  type MindMapDocument,
+  type MindNode,
+} from '../types/mindmap';
+import { deriveTitleFromNodes } from '../services/localStorageRepository';
+import {
+  addChildNode,
+  addSiblingNode,
+  deleteNodeSubtree,
+  moveNode,
+  updateNodeText,
+} from '../utils/mindMapTree';
+import { useVisualViewportKeyboard } from '../hooks/useVisualViewportKeyboard';
+import type { ThemeMode } from '../hooks/useTheme';
+import { MindMapCanvas, type MindMapCanvasHandle } from './MindMapCanvas';
+import { NodeActionDock } from './NodeActionDock';
+import { MapListSheet } from './MapListSheet';
+import { MarkdownExportSheet, type MarkdownSheetTab } from './MarkdownExportSheet';
+import type { IncomingSharePayload } from '../hooks/useIncomingShare';
+import type { OneDriveAccount } from '../services/oneDriveAuth';
+
+interface MindMapWorkspaceScreenProps {
+  maps: MindMapDocument[];
+  activeMap: MindMapDocument;
+  theme: ThemeMode;
+  saving: boolean;
+  oneDriveConfigured: boolean;
+  oneDriveRedirectUri: string;
+  oneDriveAccount: OneDriveAccount | null;
+  fsSupported: boolean;
+  connectedFolderName: string | null;
+  rememberedFolderName: string | null;
+  defaultFileFormat: LocalFileFormat;
+  incomingShare: IncomingSharePayload | null;
+  onConsumeIncomingShare: () => void;
+  onChangeDefaultFileFormat: (format: LocalFileFormat) => void;
+  onConnectOneDrive: () => Promise<void>;
+  onReloadOneDrive: () => Promise<void>;
+  onDisconnectOneDrive: () => Promise<void>;
+  onConnectFolder: () => Promise<void>;
+  onReconnectFolder: () => Promise<void>;
+  onReloadFolder: () => Promise<void>;
+  onDisconnectFolder: () => Promise<void>;
+  onPersistMap: (
+    mapId: string,
+    rootNodeId: string,
+    nodes: MindNode[],
+    layoutMode: LayoutMode
+  ) => Promise<void>;
+  onSelectMap: (mapId: string) => void;
+  onCreateMap: () => Promise<void>;
+  onCreateMapFromNodes: (nodes: MindNode[], layoutMode: LayoutMode) => Promise<void>;
+  onDeleteMap: (mapId: string) => Promise<void>;
+  onToggleTheme: () => void;
+}
+
+interface HistorySnapshot {
+  nodes: MindNode[];
+  layoutMode: LayoutMode;
+  selectedNodeId: string;
+}
+
+export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
+  maps,
+  activeMap,
+  theme,
+  saving,
+  oneDriveConfigured,
+  oneDriveRedirectUri,
+  oneDriveAccount,
+  fsSupported,
+  connectedFolderName,
+  rememberedFolderName,
+  defaultFileFormat,
+  incomingShare,
+  onConsumeIncomingShare,
+  onChangeDefaultFileFormat,
+  onConnectOneDrive,
+  onReloadOneDrive,
+  onDisconnectOneDrive,
+  onConnectFolder,
+  onReconnectFolder,
+  onReloadFolder,
+  onDisconnectFolder,
+  onPersistMap,
+  onSelectMap,
+  onCreateMap,
+  onCreateMapFromNodes,
+  onDeleteMap,
+  onToggleTheme,
+}) => {
+  const canvasRef = useRef<MindMapCanvasHandle | null>(null);
+  const { height: viewportHeight, keyboardInset } = useVisualViewportKeyboard();
+
+  // Optimistic local state for zero-latency editing
+  const [localNodes, setLocalNodes] = useState<MindNode[]>(activeMap.nodes);
+  const [localLayoutMode, setLocalLayoutMode] = useState<LayoutMode>(activeMap.layoutMode);
+  const [selectedNodeId, setSelectedNodeId] = useState<string>(activeMap.rootNodeId);
+  const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
+  const [hasEditedInSession, setHasEditedInSession] = useState<boolean>(
+    activeMap.nodes.length > 1
+  );
+
+  // Undo stack (up to 25 steps)
+  const [undoStack, setUndoStack] = useState<HistorySnapshot[]>([]);
+  const preEditSnapshotRef = useRef<HistorySnapshot | null>(null);
+
+  // Bottom sheets & snackbar
+  const [mapListOpen, setMapListOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [markdownTab, setMarkdownTab] = useState<MarkdownSheetTab>('export');
+  const [snackbar, setSnackbar] = useState<string | null>(null);
+  const snackbarTimerRef = useRef<number | null>(null);
+
+  // Automatically open Import tab when receiving shared OPML/Markdown from another Android app
+  useEffect(() => {
+    if (incomingShare && incomingShare.content.trim()) {
+      setMapListOpen(false);
+      setMarkdownTab('import');
+      setExportOpen(true);
+    }
+  }, [incomingShare]);
+
+  // Persistence debounce & dirty tracking
+  const saveTimerRef = useRef<number | null>(null);
+  const lastSavedJsonRef = useRef<string>('');
+  const pendingLocalMutationRef = useRef<boolean>(false);
+  const activeMapIdRef = useRef<string>(activeMap.id);
+
+  const showSnackbar = useCallback((message: string) => {
+    setSnackbar(message);
+    if (snackbarTimerRef.current !== null) {
+      window.clearTimeout(snackbarTimerRef.current);
+    }
+    snackbarTimerRef.current = window.setTimeout(() => {
+      setSnackbar(null);
+      snackbarTimerRef.current = null;
+    }, 2600);
+  }, []);
+
+  // Synchronize incoming Firestore changes when switching maps or receiving remote updates
+  useEffect(() => {
+    const isMapSwitch = activeMapIdRef.current !== activeMap.id;
+    activeMapIdRef.current = activeMap.id;
+
+    if (isMapSwitch) {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      pendingLocalMutationRef.current = false;
+      setLocalNodes(activeMap.nodes);
+      setLocalLayoutMode(activeMap.layoutMode);
+      setSelectedNodeId(activeMap.rootNodeId);
+      setEditingNodeId(null);
+      setUndoStack([]);
+      preEditSnapshotRef.current = null;
+      setHasEditedInSession(activeMap.nodes.length > 1);
+      lastSavedJsonRef.current = JSON.stringify({
+        nodes: activeMap.nodes,
+        layoutMode: activeMap.layoutMode,
+      });
+      return;
+    }
+
+    // Avoid overwriting active in-place typing with stale snapshot echo
+    if (!editingNodeId && !pendingLocalMutationRef.current) {
+      const incomingSig = JSON.stringify({
+        nodes: activeMap.nodes,
+        layoutMode: activeMap.layoutMode,
+      });
+      if (incomingSig !== lastSavedJsonRef.current) {
+        lastSavedJsonRef.current = incomingSig;
+        setLocalNodes(activeMap.nodes);
+        setLocalLayoutMode(activeMap.layoutMode);
+        if (!activeMap.nodes.some((n) => n.nodeId === selectedNodeId)) {
+          setSelectedNodeId(activeMap.rootNodeId);
+        }
+      }
+    }
+  }, [activeMap, editingNodeId, selectedNodeId]);
+
+  const flushPersist = useCallback(
+    (nodesToSave: MindNode[], modeToSave: LayoutMode, mapId: string, rootNodeId: string) => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+
+      const sig = JSON.stringify({ nodes: nodesToSave, layoutMode: modeToSave });
+      if (sig === lastSavedJsonRef.current) {
+        pendingLocalMutationRef.current = false;
+        return;
+      }
+      lastSavedJsonRef.current = sig;
+      pendingLocalMutationRef.current = true;
+
+      void onPersistMap(mapId, rootNodeId, nodesToSave, modeToSave)
+        .catch(() => {
+          showSnackbar('保存に失敗しました。通信状況をご確認ください。');
+        })
+        .finally(() => {
+          pendingLocalMutationRef.current = false;
+        });
+    },
+    [onPersistMap, showSnackbar]
+  );
+
+  const schedulePersist = useCallback(
+    (nodesToSave: MindNode[], modeToSave: LayoutMode, immediate = false) => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+
+      const targetMapId = activeMap.id;
+      const targetRootId = activeMap.rootNodeId;
+
+      if (immediate) {
+        flushPersist(nodesToSave, modeToSave, targetMapId, targetRootId);
+      } else {
+        pendingLocalMutationRef.current = true;
+        saveTimerRef.current = window.setTimeout(() => {
+          flushPersist(nodesToSave, modeToSave, targetMapId, targetRootId);
+        }, 550);
+      }
+    },
+    [activeMap.id, activeMap.rootNodeId, flushPersist]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+      }
+      if (snackbarTimerRef.current !== null) {
+        window.clearTimeout(snackbarTimerRef.current);
+      }
+    };
+  }, []);
+
+  const pushUndo = useCallback((snapshot: HistorySnapshot) => {
+    setUndoStack((prev) => {
+      const next = [...prev, snapshot];
+      return next.length > MAX_UNDO_STEPS ? next.slice(next.length - MAX_UNDO_STEPS) : next;
+    });
+  }, []);
+
+  const derivedTitle = useMemo(
+    () => deriveTitleFromNodes(localNodes, activeMap.rootNodeId),
+    [localNodes, activeMap.rootNodeId]
+  );
+
+  // Handlers for MindMapCanvas
+  const handleSelectNode = useCallback((nodeId: string) => {
+    setSelectedNodeId(nodeId);
+  }, []);
+
+  const handleStartEditing = useCallback(
+    (nodeId: string) => {
+      setSelectedNodeId(nodeId);
+      setHasEditedInSession(true);
+      if (editingNodeId !== nodeId) {
+        preEditSnapshotRef.current = {
+          nodes: localNodes,
+          layoutMode: localLayoutMode,
+          selectedNodeId,
+        };
+        setEditingNodeId(nodeId);
+      }
+    },
+    [editingNodeId, localLayoutMode, localNodes, selectedNodeId]
+  );
+
+  const handleChangeNodeText = useCallback(
+    (nodeId: string, text: string) => {
+      setHasEditedInSession(true);
+      setLocalNodes((prev) => {
+        const next = updateNodeText(prev, nodeId, text);
+        schedulePersist(next, localLayoutMode, false);
+        return next;
+      });
+    },
+    [localLayoutMode, schedulePersist]
+  );
+
+  const handleCommitEditing = useCallback(
+    (finalText?: string) => {
+      if (!editingNodeId) return;
+      const editedId = editingNodeId;
+      setEditingNodeId(null);
+
+      let finalizedNodes =
+        finalText !== undefined ? updateNodeText(localNodes, editedId, finalText) : localNodes;
+      const editedNode = finalizedNodes.find((n) => n.nodeId === editedId);
+      if (editedNode && editedNode.text.trim().length === 0) {
+        const fallback = editedId === activeMap.rootNodeId ? DEFAULT_ROOT_TEXT : DEFAULT_CHILD_TEXT;
+        finalizedNodes = updateNodeText(finalizedNodes, editedId, fallback);
+      }
+
+      if (finalizedNodes !== localNodes) {
+        setLocalNodes(finalizedNodes);
+      }
+
+      const pre = preEditSnapshotRef.current;
+      preEditSnapshotRef.current = null;
+      if (pre && JSON.stringify(pre.nodes) !== JSON.stringify(finalizedNodes)) {
+        pushUndo(pre);
+      }
+
+      schedulePersist(finalizedNodes, localLayoutMode, true);
+    },
+    [
+      activeMap.rootNodeId,
+      editingNodeId,
+      localLayoutMode,
+      localNodes,
+      pushUndo,
+      schedulePersist,
+    ]
+  );
+
+  // 3 Core Actions (NodeActionDock)
+  const handleAddSibling = useCallback(() => {
+    if (selectedNodeId === activeMap.rootNodeId) return;
+    if (localNodes.length >= MAX_NODES) {
+      showSnackbar(`ノード数は最大 ${MAX_NODES} 個までです`);
+      return;
+    }
+
+    const snapshot: HistorySnapshot = {
+      nodes: localNodes,
+      layoutMode: localLayoutMode,
+      selectedNodeId,
+    };
+
+    const res = addSiblingNode(localNodes, activeMap.rootNodeId, selectedNodeId);
+    if (!res) return;
+
+    pushUndo(snapshot);
+    setHasEditedInSession(true);
+    setLocalNodes(res.nodes);
+    setSelectedNodeId(res.newNodeId);
+    preEditSnapshotRef.current = null;
+    setEditingNodeId(res.newNodeId);
+    schedulePersist(res.nodes, localLayoutMode, true);
+  }, [
+    activeMap.rootNodeId,
+    localLayoutMode,
+    localNodes,
+    pushUndo,
+    schedulePersist,
+    selectedNodeId,
+    showSnackbar,
+  ]);
+
+  const handleAddChild = useCallback(() => {
+    if (localNodes.length >= MAX_NODES) {
+      showSnackbar(`ノード数は最大 ${MAX_NODES} 個までです`);
+      return;
+    }
+
+    const snapshot: HistorySnapshot = {
+      nodes: localNodes,
+      layoutMode: localLayoutMode,
+      selectedNodeId,
+    };
+
+    const res = addChildNode(localNodes, activeMap.rootNodeId, selectedNodeId);
+    if (!res) return;
+
+    pushUndo(snapshot);
+    setHasEditedInSession(true);
+    setLocalNodes(res.nodes);
+    setSelectedNodeId(res.newNodeId);
+    preEditSnapshotRef.current = null;
+    setEditingNodeId(res.newNodeId);
+    schedulePersist(res.nodes, localLayoutMode, true);
+  }, [
+    activeMap.rootNodeId,
+    localLayoutMode,
+    localNodes,
+    pushUndo,
+    schedulePersist,
+    selectedNodeId,
+    showSnackbar,
+  ]);
+
+  const handleDeleteSelected = useCallback(() => {
+    if (selectedNodeId === activeMap.rootNodeId) return;
+
+    const snapshot: HistorySnapshot = {
+      nodes: localNodes,
+      layoutMode: localLayoutMode,
+      selectedNodeId,
+    };
+
+    const res = deleteNodeSubtree(localNodes, activeMap.rootNodeId, selectedNodeId);
+    if (!res) return;
+
+    pushUndo(snapshot);
+    setEditingNodeId(null);
+    preEditSnapshotRef.current = null;
+    setLocalNodes(res.nodes);
+    setSelectedNodeId(res.nextSelectedId);
+    schedulePersist(res.nodes, localLayoutMode, true);
+    showSnackbar('ノードを削除しました');
+  }, [
+    activeMap.rootNodeId,
+    localLayoutMode,
+    localNodes,
+    pushUndo,
+    schedulePersist,
+    selectedNodeId,
+    showSnackbar,
+  ]);
+
+  const handleMoveNode = useCallback(
+    (draggedNodeId: string, dropTarget: DropTarget) => {
+      const snapshot: HistorySnapshot = {
+        nodes: localNodes,
+        layoutMode: localLayoutMode,
+        selectedNodeId,
+      };
+      const nextNodes = moveNode(localNodes, activeMap.rootNodeId, draggedNodeId, dropTarget);
+      if (!nextNodes) return;
+
+      pushUndo(snapshot);
+      setHasEditedInSession(true);
+      setLocalNodes(nextNodes);
+      setSelectedNodeId(draggedNodeId);
+      schedulePersist(nextNodes, localLayoutMode, true);
+    },
+    [activeMap.rootNodeId, localLayoutMode, localNodes, pushUndo, schedulePersist, selectedNodeId]
+  );
+
+  const handleToggleLayoutMode = useCallback(() => {
+    const nextMode: LayoutMode = localLayoutMode === 'RIGHT' ? 'BALANCED' : 'RIGHT';
+    pushUndo({
+      nodes: localNodes,
+      layoutMode: localLayoutMode,
+      selectedNodeId,
+    });
+    setLocalLayoutMode(nextMode);
+    schedulePersist(localNodes, nextMode, true);
+    showSnackbar(nextMode === 'BALANCED' ? '左右バランス配置に切替' : '右展開ツリーに切替');
+    requestAnimationFrame(() => canvasRef.current?.fitToScreen(true));
+  }, [localLayoutMode, localNodes, pushUndo, schedulePersist, selectedNodeId, showSnackbar]);
+
+  const handleImportReplaceCurrent = useCallback(
+    (importedNodes: MindNode[]) => {
+      pushUndo({
+        nodes: localNodes,
+        layoutMode: localLayoutMode,
+        selectedNodeId,
+      });
+      setEditingNodeId(null);
+      preEditSnapshotRef.current = null;
+      setHasEditedInSession(true);
+      // Normalize imported root nodeId to activeMap.rootNodeId if different
+      const rootId = activeMap.rootNodeId;
+      const normalized =
+        rootId === 'root'
+          ? importedNodes
+          : importedNodes.map((n) => ({
+              ...n,
+              nodeId: n.nodeId === 'root' ? rootId : n.nodeId,
+              parentId: n.parentId === 'root' ? rootId : n.parentId,
+            }));
+      setLocalNodes(normalized);
+      setSelectedNodeId(rootId);
+      schedulePersist(normalized, localLayoutMode, true);
+      requestAnimationFrame(() => canvasRef.current?.fitToScreen(true));
+    },
+    [activeMap.rootNodeId, localLayoutMode, localNodes, pushUndo, schedulePersist, selectedNodeId]
+  );
+
+  const handleUndo = useCallback(() => {
+    if (undoStack.length === 0) return;
+    const last = undoStack[undoStack.length - 1];
+    setUndoStack((prev) => prev.slice(0, prev.length - 1));
+    setEditingNodeId(null);
+    preEditSnapshotRef.current = null;
+    setLocalNodes(last.nodes);
+    setLocalLayoutMode(last.layoutMode);
+    setSelectedNodeId(last.selectedNodeId);
+    schedulePersist(last.nodes, last.layoutMode, true);
+    showSnackbar('操作を元に戻しました');
+  }, [schedulePersist, showSnackbar, undoStack]);
+
+  // Helpful keyboard shortcuts for desktop PWA users
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (mapListOpen || exportOpen) return;
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        if (!editingNodeId) {
+          e.preventDefault();
+          handleUndo();
+        }
+        return;
+      }
+
+      if (editingNodeId) return;
+
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        handleAddChild();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        if (selectedNodeId === activeMap.rootNodeId) {
+          handleStartEditing(selectedNodeId);
+        } else {
+          handleAddSibling();
+        }
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (selectedNodeId !== activeMap.rootNodeId) {
+          e.preventDefault();
+          handleDeleteSelected();
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    activeMap.rootNodeId,
+    editingNodeId,
+    exportOpen,
+    handleAddChild,
+    handleAddSibling,
+    handleDeleteSelected,
+    handleStartEditing,
+    handleUndo,
+    mapListOpen,
+    selectedNodeId,
+  ]);
+
+  const isRootSelected = selectedNodeId === activeMap.rootNodeId;
+  const showOnboardingHint = localNodes.length <= 1 && !hasEditedInSession && !editingNodeId;
+  const layoutLabel = localLayoutMode === 'BALANCED' ? '左右バランス' : '右展開ツリー';
+
+  return (
+    <div className="relative h-full w-full overflow-hidden bg-white dark:bg-[#111614]">
+      {/* Full-screen dot-grid canvas */}
+      <MindMapCanvas
+        ref={canvasRef}
+        mapId={activeMap.id}
+        nodes={localNodes}
+        rootNodeId={activeMap.rootNodeId}
+        layoutMode={localLayoutMode}
+        selectedNodeId={selectedNodeId}
+        editingNodeId={editingNodeId}
+        keyboardInset={keyboardInset}
+        viewportHeight={viewportHeight}
+        isDark={theme === 'dark'}
+        onSelectNode={handleSelectNode}
+        onStartEditing={handleStartEditing}
+        onChangeNodeText={handleChangeNodeText}
+        onCommitEditing={handleCommitEditing}
+        onMoveNode={handleMoveNode}
+      />
+
+      {/* Top Floating Toolbar (compact, single-row, <=15% mobile height) */}
+      <header className="safe-top pointer-events-none fixed inset-x-0 top-0 z-30 flex justify-center px-3 pt-3 sm:px-4">
+        <div className="pointer-events-auto flex h-[54px] w-full max-w-4xl items-center justify-between gap-2 rounded-2xl border border-[#DCE6DF] dark:border-[#2A3832] bg-white/92 dark:bg-[#19211E]/92 px-2 shadow-[0_6px_24px_rgba(23,33,29,0.08)] dark:shadow-[0_6px_24px_rgba(0,0,0,0.4)] backdrop-blur-md">
+          {/* Left: Map List trigger */}
+          <button
+            type="button"
+            onClick={() => {
+              if (editingNodeId) handleCommitEditing();
+              setMapListOpen(true);
+            }}
+            aria-label="マップ一覧を開く"
+            title="マップ一覧"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#17211D] dark:text-[#E6EEE9] transition-colors hover:bg-[#F2F6F3] dark:hover:bg-[#24312C]"
+          >
+            <FolderOpen className="h-5 w-5" />
+          </button>
+
+          {/* Center: Title synced with root + status */}
+          <button
+            type="button"
+            onClick={() => {
+              if (editingNodeId) handleCommitEditing();
+              setMapListOpen(true);
+            }}
+            className="min-w-0 flex-1 px-1 text-left sm:text-center"
+          >
+            <div className="truncate font-display text-sm font-bold leading-tight text-[#17211D] dark:text-[#E6EEE9]">
+              {derivedTitle}
+            </div>
+            <div className="mt-0.5 truncate text-[11px] font-medium text-[#5A6B63] dark:text-[#94A89E]">
+              {saving
+                ? '保存中…'
+                : oneDriveAccount
+                  ? `OneDrive · ${layoutLabel}`
+                  : connectedFolderName
+                    ? `${connectedFolderName} · ${layoutLabel}`
+                    : layoutLabel}
+            </div>
+          </button>
+
+          {/* Right: Undo, Layout Toggle, Fit to Screen, Markdown Export */}
+          <div className="flex items-center gap-0.5 shrink-0 sm:gap-1">
+            <button
+              type="button"
+              disabled={undoStack.length === 0}
+              onClick={handleUndo}
+              aria-label="元に戻す"
+              title="元に戻す (Ctrl+Z)"
+              className="flex h-10 w-10 items-center justify-center rounded-xl text-[#17211D] dark:text-[#E6EEE9] transition-colors hover:bg-[#F2F6F3] dark:hover:bg-[#24312C] disabled:opacity-30"
+            >
+              <Undo2 className="h-[19px] w-[19px]" />
+            </button>
+
+            <button
+              type="button"
+              onClick={handleToggleLayoutMode}
+              aria-label="レイアウト切替"
+              title={`レイアウト切替（現在: ${layoutLabel}）`}
+              className="flex h-10 w-10 items-center justify-center rounded-xl text-[#1B6B54] dark:text-[#7AD7B6] transition-colors hover:bg-[#F2F6F3] dark:hover:bg-[#24312C]"
+            >
+              {localLayoutMode === 'BALANCED' ? (
+                <Network className="h-[19px] w-[19px]" />
+              ) : (
+                <GitFork className="h-[19px] w-[19px] rotate-90" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => canvasRef.current?.fitToScreen(true)}
+              aria-label="画面にフィット"
+              title="全体を表示"
+              className="flex h-10 w-10 items-center justify-center rounded-xl text-[#17211D] dark:text-[#E6EEE9] transition-colors hover:bg-[#F2F6F3] dark:hover:bg-[#24312C]"
+            >
+              <Maximize2 className="h-[18px] w-[18px]" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (editingNodeId) handleCommitEditing();
+                setMarkdownTab('export');
+                setExportOpen(true);
+              }}
+              aria-label="OPML・Markdown 出力・読み込み"
+              title="OPML / Markdown 出力・読み込み"
+              className="flex h-10 w-10 items-center justify-center rounded-xl text-[#17211D] dark:text-[#E6EEE9] transition-colors hover:bg-[#F2F6F3] dark:hover:bg-[#24312C]"
+            >
+              <FileText className="h-[19px] w-[19px]" />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Onboarding hint shown when map has <=1 node and hasn't been edited yet */}
+      {showOnboardingHint && (
+        <div
+          className="pointer-events-none fixed inset-x-4 z-20 flex justify-center"
+          style={{ bottom: 'calc(max(env(safe-area-inset-bottom), 18px) + 72px)' }}
+        >
+          <div className="rounded-full border border-[#DCE6DF] dark:border-[#2A3832] bg-white/95 dark:bg-[#1E2824]/95 px-4 py-2 text-center text-xs font-medium text-[#5A6B63] dark:text-[#94A89E] shadow-md backdrop-blur-md">
+            タップで直接編集・長押しドラッグで移動・右下で枝追加
+          </div>
+        </div>
+      )}
+
+      {/* Bottom-right icon-only NodeActionDock (floats above keyboard via keyboardInset) */}
+      <NodeActionDock
+        canAddSibling={!isRootSelected && localNodes.length < MAX_NODES}
+        canAddChild={localNodes.length < MAX_NODES}
+        canDelete={!isRootSelected}
+        keyboardInset={keyboardInset}
+        onAddSibling={handleAddSibling}
+        onAddChild={handleAddChild}
+        onDelete={handleDeleteSelected}
+      />
+
+      {/* Snackbar feedback */}
+      {snackbar && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed inset-x-4 z-40 flex justify-center"
+          style={{
+            bottom: `calc(${keyboardInset}px + max(env(safe-area-inset-bottom), 18px) + 66px)`,
+          }}
+        >
+          <div className="rounded-xl bg-[#17211D] dark:bg-[#E6EEE9] px-4 py-2.5 text-xs font-semibold text-white dark:text-[#111614] shadow-lg">
+            {snackbar}
+          </div>
+        </div>
+      )}
+
+      {/* Map List Bottom Sheet */}
+      <MapListSheet
+        open={mapListOpen}
+        maps={maps}
+        activeMapId={activeMap.id}
+        theme={theme}
+        oneDriveConfigured={oneDriveConfigured}
+        oneDriveRedirectUri={oneDriveRedirectUri}
+        oneDriveAccount={oneDriveAccount}
+        fsSupported={fsSupported}
+        connectedFolderName={connectedFolderName}
+        rememberedFolderName={rememberedFolderName}
+        defaultFileFormat={defaultFileFormat}
+        onChangeDefaultFileFormat={onChangeDefaultFileFormat}
+        onConnectOneDrive={async () => {
+          try {
+            await onConnectOneDrive();
+            showSnackbar('OneDrive と自動同期を開始しました');
+          } catch (err) {
+            showSnackbar(err instanceof Error ? err.message : 'OneDrive 接続に失敗しました');
+          }
+        }}
+        onReloadOneDrive={async () => {
+          try {
+            await onReloadOneDrive();
+            showSnackbar('OneDrive のマップを最新状態に同期しました');
+          } catch (err) {
+            showSnackbar(err instanceof Error ? err.message : 'OneDrive の同期に失敗しました');
+          }
+        }}
+        onDisconnectOneDrive={async () => {
+          await onDisconnectOneDrive();
+          showSnackbar('OneDrive 同期を解除し、ブラウザ内保存へ切り替えました');
+        }}
+        onConnectFolder={async () => {
+          await onConnectFolder();
+          showSnackbar('ローカルフォルダを連携しました');
+        }}
+        onReconnectFolder={async () => {
+          await onReconnectFolder();
+          showSnackbar('ローカルフォルダに再接続しました');
+        }}
+        onReloadFolder={async () => {
+          await onReloadFolder();
+          showSnackbar('フォルダ内のファイルを再読み込みしました');
+        }}
+        onDisconnectFolder={async () => {
+          await onDisconnectFolder();
+          showSnackbar('ブラウザ内保存へ切り替えました');
+        }}
+        onClose={() => setMapListOpen(false)}
+        onSelectMap={onSelectMap}
+        onCreateMap={async () => {
+          setMapListOpen(false);
+          await onCreateMap();
+          showSnackbar('新しいマップを作成しました');
+        }}
+        onOpenMarkdownImport={() => {
+          setMapListOpen(false);
+          setMarkdownTab('import');
+          setExportOpen(true);
+        }}
+        onDeleteMap={async (id) => {
+          await onDeleteMap(id);
+          showSnackbar('マップを削除しました');
+        }}
+        onToggleTheme={onToggleTheme}
+        onNotify={showSnackbar}
+      />
+
+      {/* Markdown / OPML Export & Import Bottom Sheet */}
+      <MarkdownExportSheet
+        open={exportOpen}
+        initialTab={markdownTab}
+        incomingShare={incomingShare}
+        title={derivedTitle}
+        nodes={localNodes}
+        rootNodeId={activeMap.rootNodeId}
+        onClose={() => setExportOpen(false)}
+        onConsumeIncomingShare={onConsumeIncomingShare}
+        onImportAsNewMap={(importedNodes) => onCreateMapFromNodes(importedNodes, localLayoutMode)}
+        onImportReplaceCurrent={handleImportReplaceCurrent}
+        onNotify={showSnackbar}
+      />
+    </div>
+  );
+};

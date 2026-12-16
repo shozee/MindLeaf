@@ -1,0 +1,324 @@
+const MICROSOFT_AUTHORIZE_URL =
+  'https://login.microsoftonline.com/common/oauth2/v2.0/authorize';
+const MICROSOFT_TOKEN_URL =
+  'https://login.microsoftonline.com/common/oauth2/v2.0/token';
+const GRAPH_ME_URL =
+  'https://graph.microsoft.com/v1.0/me?$select=displayName,userPrincipalName,mail';
+
+const ONEDRIVE_SCOPES = [
+  'openid',
+  'profile',
+  'User.Read',
+  'Files.ReadWrite.AppFolder',
+  'offline_access',
+].join(' ');
+
+export interface OneDriveAccount {
+  displayName: string;
+  email: string;
+}
+
+interface OneDriveSession {
+  accessToken: string;
+  refreshToken: string | null;
+  expiresAt: number;
+  account: OneDriveAccount;
+}
+
+// Keep OAuth tokens strictly in JS memory (never written to localStorage/sessionStorage)
+let currentSession: OneDriveSession | null = null;
+let pendingRefreshPromise: Promise<string> | null = null;
+
+export function getOneDriveClientId(): string {
+  const raw = (import.meta.env.VITE_ONEDRIVE_CLIENT_ID as string | undefined) ?? '';
+  return raw.trim();
+}
+
+export function isOneDriveConfigured(): boolean {
+  return getOneDriveClientId().length > 0;
+}
+
+export function getOneDriveRedirectUri(): string {
+  const base = (import.meta.env.BASE_URL || '/').replace(/\/?$/, '/');
+  const normalizedBase = base.startsWith('/') ? base : `/${base}`;
+  return `${window.location.origin}${normalizedBase}auth-callback.html`;
+}
+
+export function getOneDriveAccount(): OneDriveAccount | null {
+  return currentSession?.account ?? null;
+}
+
+export function isOneDriveConnected(): boolean {
+  return currentSession !== null;
+}
+
+export function disconnectOneDrive(): void {
+  currentSession = null;
+  pendingRefreshPromise = null;
+}
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function generateRandomBase64Url(byteLength = 32): string {
+  const bytes = new Uint8Array(byteLength);
+  crypto.getRandomValues(bytes);
+  return bytesToBase64Url(bytes);
+}
+
+async function sha256Base64Url(value: string): Promise<string> {
+  const encoded = new TextEncoder().encode(value);
+  const digest = await crypto.subtle.digest('SHA-256', encoded);
+  return bytesToBase64Url(new Uint8Array(digest));
+}
+
+function isTrustedOAuthOrigin(origin: string): boolean {
+  return origin === window.location.origin;
+}
+
+interface MicrosoftTokenResponse {
+  access_token?: string;
+  refresh_token?: string;
+  expires_in?: number;
+  error?: string;
+  error_description?: string;
+}
+
+async function exchangeCodeForTokens(
+  clientId: string,
+  code: string,
+  codeVerifier: string,
+  redirectUri: string
+): Promise<{ accessToken: string; refreshToken: string | null; expiresAt: number }> {
+  const body = new URLSearchParams({
+    client_id: clientId,
+    grant_type: 'authorization_code',
+    code,
+    redirect_uri: redirectUri,
+    code_verifier: codeVerifier,
+    scope: ONEDRIVE_SCOPES,
+  });
+
+  const resp = await fetch(MICROSOFT_TOKEN_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body,
+  });
+
+  const data = (await resp.json().catch(() => ({}))) as MicrosoftTokenResponse;
+  if (!resp.ok || !data.access_token) {
+    throw new Error(
+      data.error_description || data.error || 'OneDrive のトークン取得に失敗しました。'
+    );
+  }
+
+  const expiresInSec = typeof data.expires_in === 'number' ? data.expires_in : 3600;
+  return {
+    accessToken: data.access_token,
+    refreshToken: data.refresh_token ?? null,
+    expiresAt: Date.now() + expiresInSec * 1000,
+  };
+}
+
+async function fetchOneDriveProfile(accessToken: string): Promise<OneDriveAccount> {
+  try {
+    const resp = await fetch(GRAPH_ME_URL, {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    });
+    if (!resp.ok) {
+      return { displayName: 'OneDrive アカウント', email: '' };
+    }
+    const data = (await resp.json()) as {
+      displayName?: string;
+      mail?: string | null;
+      userPrincipalName?: string | null;
+    };
+    return {
+      displayName: data.displayName || 'OneDrive アカウント',
+      email: data.mail || data.userPrincipalName || '',
+    };
+  } catch {
+    return { displayName: 'OneDrive アカウント', email: '' };
+  }
+}
+
+export async function getValidOneDriveAccessToken(): Promise<string> {
+  if (!currentSession) {
+    throw new Error('OneDrive にサインインしていません。');
+  }
+
+  // Still valid for at least 60 seconds
+  if (Date.now() < currentSession.expiresAt - 60_000) {
+    return currentSession.accessToken;
+  }
+
+  if (!currentSession.refreshToken) {
+    currentSession = null;
+    throw new Error('OneDrive のセッション期限が切れました。再度サインインしてください。');
+  }
+
+  if (pendingRefreshPromise) {
+    return pendingRefreshPromise;
+  }
+
+  const clientId = getOneDriveClientId();
+  const refreshToken = currentSession.refreshToken;
+  const account = currentSession.account;
+
+  pendingRefreshPromise = (async () => {
+    try {
+      const body = new URLSearchParams({
+        client_id: clientId,
+        grant_type: 'refresh_token',
+        refresh_token: refreshToken,
+        scope: ONEDRIVE_SCOPES,
+      });
+
+      const resp = await fetch(MICROSOFT_TOKEN_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body,
+      });
+
+      const data = (await resp.json().catch(() => ({}))) as MicrosoftTokenResponse;
+      if (!resp.ok || !data.access_token) {
+        currentSession = null;
+        throw new Error('OneDrive の再認証が必要です。再度サインインしてください。');
+      }
+
+      const expiresInSec = typeof data.expires_in === 'number' ? data.expires_in : 3600;
+      currentSession = {
+        accessToken: data.access_token,
+        refreshToken: data.refresh_token ?? refreshToken,
+        expiresAt: Date.now() + expiresInSec * 1000,
+        account,
+      };
+      return currentSession.accessToken;
+    } finally {
+      pendingRefreshPromise = null;
+    }
+  })();
+
+  return pendingRefreshPromise;
+}
+
+export async function connectOneDrivePopup(): Promise<OneDriveAccount> {
+  const clientId = getOneDriveClientId();
+  if (!clientId) {
+    throw new Error('VITE_ONEDRIVE_CLIENT_ID が設定されていません。');
+  }
+
+  const state = generateRandomBase64Url(32);
+  const codeVerifier = generateRandomBase64Url(48);
+  const codeChallenge = await sha256Base64Url(codeVerifier);
+  const redirectUri = getOneDriveRedirectUri();
+
+  const authParams = new URLSearchParams({
+    client_id: clientId,
+    response_type: 'code',
+    redirect_uri: redirectUri,
+    response_mode: 'query',
+    scope: ONEDRIVE_SCOPES,
+    state,
+    code_challenge: codeChallenge,
+    code_challenge_method: 'S256',
+    prompt: 'select_account',
+  });
+
+  const authorizeUrl = `${MICROSOFT_AUTHORIZE_URL}?${authParams.toString()}`;
+
+  // Open Microsoft's authorization URL directly in a popup (never a container route)
+  const popup = window.open(
+    authorizeUrl,
+    'mindleaf_onedrive_oauth',
+    'width=540,height=700,resizable=yes,scrollbars=yes'
+  );
+
+  if (!popup) {
+    throw new Error('ポップアップがブロックされました。このサイトのポップアップを許可して再試行してください。');
+  }
+
+  const code = await new Promise<string>((resolve, reject) => {
+    let settled = false;
+    let expectedState: string | null = state;
+    let pollTimer: number | null = null;
+
+    const cleanup = () => {
+      window.removeEventListener('message', handleMessage);
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    };
+
+    const handleMessage = (event: MessageEvent) => {
+      if (settled) return;
+      if (!isTrustedOAuthOrigin(event.origin)) return;
+      if (event.source !== popup) return;
+
+      const data = event.data as
+        | { type?: string; code?: string; state?: string; error?: string }
+        | null
+        | undefined;
+      if (!data || typeof data.type !== 'string') return;
+
+      if (data.type === 'OAUTH_AUTH_ERROR') {
+        settled = true;
+        expectedState = null;
+        cleanup();
+        reject(new Error(data.error || 'OneDrive サインインに失敗しました。'));
+        return;
+      }
+
+      if (data.type === 'OAUTH_PKCE_CODE') {
+        const incomingState = typeof data.state === 'string' ? data.state : '';
+        const incomingCode = typeof data.code === 'string' ? data.code : '';
+        const savedState = expectedState;
+        expectedState = null; // Single-use state consumption
+        settled = true;
+        cleanup();
+
+        if (!savedState || incomingState !== savedState || !incomingCode) {
+          reject(new Error('認証状態の検証に失敗しました。もう一度お試しください。'));
+          return;
+        }
+        resolve(incomingCode);
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+
+    pollTimer = window.setInterval(() => {
+      if (settled) return;
+      if (popup.closed) {
+        settled = true;
+        expectedState = null;
+        cleanup();
+        reject(new Error('OneDrive サインインがキャンセルされました。'));
+      }
+    }, 500);
+  });
+
+  const tokens = await exchangeCodeForTokens(clientId, code, codeVerifier, redirectUri);
+  const account = await fetchOneDriveProfile(tokens.accessToken);
+
+  currentSession = {
+    accessToken: tokens.accessToken,
+    refreshToken: tokens.refreshToken,
+    expiresAt: tokens.expiresAt,
+    account,
+  };
+
+  return account;
+}

@@ -1,0 +1,6 @@
+{
+  "name": "MindLeaf",
+  "description": "思考をなめらかに整理し、ローカルファイル直接保存とOPML・Markdown入出力に対応するマインドマップPWA。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

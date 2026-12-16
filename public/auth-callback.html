@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MindLeaf — OneDrive 認証</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-family: system-ui, -apple-system, 'Noto Sans JP', sans-serif;
+        background: #f7faf8;
+        color: #17211d;
+        padding: 24px;
+        text-align: center;
+      }
+      .card {
+        max-width: 360px;
+        background: #ffffff;
+        border: 1px solid #dce6df;
+        border-radius: 16px;
+        padding: 24px;
+        box-shadow: 0 8px 24px rgba(23, 33, 29, 0.08);
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 16px;
+        color: #1b6b54;
+      }
+      p {
+        margin: 0;
+        font-size: 13px;
+        line-height: 1.6;
+        color: #5a6b63;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h1>MindLeaf OneDrive 認証</h1>
+      <p id="status">認証情報を確認しています…</p>
+    </div>
+    <script>
+      (function () {
+        var statusEl = document.getElementById('status');
+        var params = new URLSearchParams(window.location.search);
+        var error = params.get('error');
+        var errorDescription = params.get('error_description');
+        var code = params.get('code');
+        var state = params.get('state');
+
+        var payload;
+        if (error) {
+          payload = {
+            type: 'OAUTH_AUTH_ERROR',
+            error: errorDescription || error,
+          };
+          if (statusEl) {
+            statusEl.textContent = '認証がキャンセルされたかエラーが発生しました。このウィンドウを閉じてください。';
+          }
+        } else if (code && state) {
+          payload = {
+            type: 'OAUTH_PKCE_CODE',
+            code: code,
+            state: state,
+          };
+          if (statusEl) {
+            statusEl.textContent = '認証が完了しました。このウィンドウは自動的に閉じます。';
+          }
+        } else {
+          payload = {
+            type: 'OAUTH_AUTH_ERROR',
+            error: '認証コードが取得できませんでした。',
+          };
+          if (statusEl) {
+            statusEl.textContent = '認証コードが取得できませんでした。このウィンドウを閉じてください。';
+          }
+        }
+
+        if (window.opener) {
+          window.opener.postMessage(payload, window.location.origin);
+          window.close();
+        } else {
+          if (statusEl && payload.type === 'OAUTH_PKCE_CODE') {
+            statusEl.textContent = '元の MindLeaf 画面に戻ってください。';
+          }
+        }
+      })();
+    </script>
+  </body>
+</html>
