@@ -45,6 +45,7 @@ interface MindMapCanvasProps {
   onChangeNodeText: (nodeId: string, text: string) => void;
   onCommitEditing: (finalText?: string) => void;
   onCommitAndAddChild: (finalText?: string) => void;
+  onCommitAndAddSibling: (finalText?: string) => void;
   onMoveNode: (draggedNodeId: string, dropTarget: DropTarget) => void;
 }
 
@@ -213,6 +214,7 @@ interface InlineNodeEditorProps {
   onChangeText: (nodeId: string, text: string) => void;
   onCommit: (finalText?: string) => void;
   onCommitAndAddChild: (finalText?: string) => void;
+  onCommitAndAddSibling: (finalText?: string) => void;
 }
 
 const InlineNodeEditor: React.FC<InlineNodeEditorProps> = ({
@@ -223,6 +225,7 @@ const InlineNodeEditor: React.FC<InlineNodeEditorProps> = ({
   onChangeText,
   onCommit,
   onCommitAndAddChild,
+  onCommitAndAddSibling,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const isComposingRef = useRef(false);
@@ -296,7 +299,10 @@ const InlineNodeEditor: React.FC<InlineNodeEditorProps> = ({
             return;
           }
           e.preventDefault();
-          safeCommit();
+          if (committedRef.current) return;
+          committedRef.current = true;
+          const el = textareaRef.current;
+          onCommitAndAddSibling(el ? el.value : undefined);
         } else if (e.key === 'Escape') {
           if (isImeActive) return;
           e.preventDefault();
@@ -330,6 +336,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
       onChangeNodeText,
       onCommitEditing,
       onCommitAndAddChild,
+      onCommitAndAddSibling,
       onMoveNode,
     },
     ref
@@ -1110,6 +1117,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
                       onChangeText={onChangeNodeText}
                       onCommit={onCommitEditing}
                       onCommitAndAddChild={onCommitAndAddChild}
+                      onCommitAndAddSibling={onCommitAndAddSibling}
                     />
                   ) : (
                     <div className="w-full break-words text-center text-[16px] font-bold leading-[24px] whitespace-pre-wrap">
@@ -1152,6 +1160,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
                     onChangeText={onChangeNodeText}
                     onCommit={onCommitEditing}
                     onCommitAndAddChild={onCommitAndAddChild}
+                    onCommitAndAddSibling={onCommitAndAddSibling}
                   />
                 ) : (
                   <div className={`w-full break-words whitespace-pre-wrap ${fontSize}`}>

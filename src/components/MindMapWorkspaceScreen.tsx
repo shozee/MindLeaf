@@ -401,6 +401,80 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
     ]
   );
 
+  // Commit active edit and immediately create a sibling node (for Enter key while editing)
+  const handleCommitAndAddSibling = useCallback(
+    (finalText?: string) => {
+      const currentId = editingNodeId ?? selectedNodeId;
+      let finalizedNodes =
+        editingNodeId && finalText !== undefined
+          ? updateNodeText(localNodes, editingNodeId, finalText)
+          : localNodes;
+
+      if (editingNodeId) {
+        const editedNode = finalizedNodes.find((n) => n.nodeId === editingNodeId);
+        if (editedNode && editedNode.text.trim().length === 0) {
+          const fallback =
+            editingNodeId === activeMap.rootNodeId ? DEFAULT_ROOT_TEXT : DEFAULT_CHILD_TEXT;
+          finalizedNodes = updateNodeText(finalizedNodes, editingNodeId, fallback);
+        }
+      }
+
+      const pre = preEditSnapshotRef.current;
+      preEditSnapshotRef.current = null;
+      if (pre && JSON.stringify(pre.nodes) !== JSON.stringify(finalizedNodes)) {
+        pushUndo(pre);
+      }
+
+      // Root node has no siblings: simply commit and exit editing
+      if (currentId === activeMap.rootNodeId) {
+        setEditingNodeId(null);
+        if (finalizedNodes !== localNodes) {
+          setLocalNodes(finalizedNodes);
+        }
+        schedulePersist(finalizedNodes, localLayoutMode, true);
+        return;
+      }
+
+      if (finalizedNodes.length >= MAX_NODES) {
+        setEditingNodeId(null);
+        setLocalNodes(finalizedNodes);
+        schedulePersist(finalizedNodes, localLayoutMode, true);
+        showSnackbar(`ノード数は最大 ${MAX_NODES} 個までです`);
+        return;
+      }
+
+      pushUndo({
+        nodes: finalizedNodes,
+        layoutMode: localLayoutMode,
+        selectedNodeId: currentId,
+      });
+
+      const res = addSiblingNode(finalizedNodes, activeMap.rootNodeId, currentId);
+      if (!res) {
+        setEditingNodeId(null);
+        setLocalNodes(finalizedNodes);
+        schedulePersist(finalizedNodes, localLayoutMode, true);
+        return;
+      }
+
+      setHasEditedInSession(true);
+      setLocalNodes(res.nodes);
+      setSelectedNodeId(res.newNodeId);
+      setEditingNodeId(res.newNodeId);
+      schedulePersist(res.nodes, localLayoutMode, true);
+    },
+    [
+      activeMap.rootNodeId,
+      editingNodeId,
+      localLayoutMode,
+      localNodes,
+      pushUndo,
+      schedulePersist,
+      selectedNodeId,
+      showSnackbar,
+    ]
+  );
+
   // 3 Core Actions (NodeActionDock)
   const handleAddSibling = useCallback(() => {
     if (selectedNodeId === activeMap.rootNodeId) return;
@@ -766,6 +840,7 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
         onChangeNodeText={handleChangeNodeText}
         onCommitEditing={handleCommitEditing}
         onCommitAndAddChild={handleCommitAndAddChild}
+        onCommitAndAddSibling={handleCommitAndAddSibling}
         onMoveNode={handleMoveNode}
       />
 
