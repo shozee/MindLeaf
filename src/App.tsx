@@ -23,7 +23,9 @@ import {
   connectOneDrivePopup,
   disconnectOneDrive,
   getOneDriveRedirectUri,
+  hasPersistedOneDriveSession,
   isOneDriveConfigured,
+  restoreOneDriveSession,
   type OneDriveAccount,
 } from './services/oneDriveAuth';
 import {
@@ -147,6 +149,8 @@ function MindLeafApp() {
     void loadSavedDirectoryHandle().then(async (saved) => {
       if (!active || !saved) return;
       setRememberedHandle(saved);
+      // If OneDrive session is persisted, let OneDrive auto-restore take priority
+      if (oneDriveConfigured && hasPersistedOneDriveSession()) return;
       const alreadyGranted = await verifyDirectoryPermission(saved, false);
       if (alreadyGranted && active && !oneDriveAccountRef.current) {
         await activateDirectory(saved);
@@ -155,7 +159,7 @@ function MindLeafApp() {
     return () => {
       active = false;
     };
-  }, [fsSupported, activateDirectory]);
+  }, [fsSupported, oneDriveConfigured, activateDirectory]);
 
   // Keep activeMapId valid whenever maps update
   useEffect(() => {
@@ -235,6 +239,42 @@ function MindLeafApp() {
     },
     [defaultFileFormat]
   );
+
+  const loadOneDriveWorkspaceRef = useRef(loadOneDriveWorkspace);
+  loadOneDriveWorkspaceRef.current = loadOneDriveWorkspace;
+
+  // Automatically restore previous OneDrive login on startup (and retry when returning online)
+  useEffect(() => {
+    if (!oneDriveConfigured) return;
+    let active = true;
+
+    const tryAutoRestore = async () => {
+      if (!active || oneDriveAccountRef.current || dirHandleRef.current) return;
+      if (!hasPersistedOneDriveSession()) return;
+      const account = await restoreOneDriveSession();
+      if (!active || !account || oneDriveAccountRef.current || dirHandleRef.current) return;
+      setOneDriveAccount(account);
+      try {
+        await loadOneDriveWorkspaceRef.current(false);
+      } catch {
+        // Keep local view usable if initial fetch fails (e.g. transient network issue)
+        if (active) {
+          setOneDriveAccount(null);
+        }
+      }
+    };
+
+    void tryAutoRestore();
+
+    const handleOnline = () => {
+      void tryAutoRestore();
+    };
+    window.addEventListener('online', handleOnline);
+    return () => {
+      active = false;
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [oneDriveConfigured]);
 
   const handleConnectOneDrive = useCallback(async () => {
     const account = await connectOneDrivePopup();

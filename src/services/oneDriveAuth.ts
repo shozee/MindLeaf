@@ -25,7 +25,13 @@ interface OneDriveSession {
   account: OneDriveAccount;
 }
 
-// Keep OAuth tokens strictly in JS memory (never written to localStorage/sessionStorage)
+const ONEDRIVE_SESSION_STORAGE_KEY = 'mindleaf_onedrive_session_v1';
+const ONEDRIVE_LAST_EMAIL_KEY = 'mindleaf_onedrive_last_email_v1';
+
+interface PersistedOneDriveSession extends OneDriveSession {
+  clientId: string;
+}
+
 let currentSession: OneDriveSession | null = null;
 let pendingRefreshPromise: Promise<string> | null = null;
 
@@ -44,6 +50,79 @@ export function getOneDriveRedirectUri(): string {
   return `${window.location.origin}${normalizedBase}auth-callback.html`;
 }
 
+function readPersistedSession(): OneDriveSession | null {
+  if (typeof window === 'undefined') return null;
+  const expectedClientId = getOneDriveClientId();
+  if (!expectedClientId) return null;
+  try {
+    const raw = localStorage.getItem(ONEDRIVE_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedOneDriveSession>;
+    if (
+      parsed.clientId !== expectedClientId ||
+      typeof parsed.accessToken !== 'string' ||
+      !parsed.accessToken ||
+      typeof parsed.expiresAt !== 'number' ||
+      !parsed.account ||
+      typeof parsed.account.displayName !== 'string'
+    ) {
+      return null;
+    }
+    return {
+      accessToken: parsed.accessToken,
+      refreshToken: typeof parsed.refreshToken === 'string' && parsed.refreshToken ? parsed.refreshToken : null,
+      expiresAt: parsed.expiresAt,
+      account: {
+        displayName: parsed.account.displayName,
+        email: typeof parsed.account.email === 'string' ? parsed.account.email : '',
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+function persistSession(session: OneDriveSession | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!session) {
+      localStorage.removeItem(ONEDRIVE_SESSION_STORAGE_KEY);
+      return;
+    }
+    const payload: PersistedOneDriveSession = {
+      ...session,
+      clientId: getOneDriveClientId(),
+    };
+    localStorage.setItem(ONEDRIVE_SESSION_STORAGE_KEY, JSON.stringify(payload));
+    if (session.account.email) {
+      localStorage.setItem(ONEDRIVE_LAST_EMAIL_KEY, session.account.email);
+    }
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+function readLastOneDriveEmail(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return localStorage.getItem(ONEDRIVE_LAST_EMAIL_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event: StorageEvent) => {
+    if (event.key === ONEDRIVE_SESSION_STORAGE_KEY) {
+      currentSession = readPersistedSession();
+    }
+  });
+}
+
+export function hasPersistedOneDriveSession(): boolean {
+  return readPersistedSession() !== null;
+}
+
 export function getOneDriveAccount(): OneDriveAccount | null {
   return currentSession?.account ?? null;
 }
@@ -55,6 +134,14 @@ export function isOneDriveConnected(): boolean {
 export function disconnectOneDrive(): void {
   currentSession = null;
   pendingRefreshPromise = null;
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.removeItem(ONEDRIVE_SESSION_STORAGE_KEY);
+      localStorage.removeItem(ONEDRIVE_LAST_EMAIL_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }
 }
 
 function bytesToBase64Url(bytes: Uint8Array): string {
@@ -153,6 +240,9 @@ async function fetchOneDriveProfile(accessToken: string): Promise<OneDriveAccoun
 
 export async function getValidOneDriveAccessToken(): Promise<string> {
   if (!currentSession) {
+    currentSession = readPersistedSession();
+  }
+  if (!currentSession) {
     throw new Error('OneDrive にサインインしていません。');
   }
 
@@ -161,8 +251,19 @@ export async function getValidOneDriveAccessToken(): Promise<string> {
     return currentSession.accessToken;
   }
 
+  // Check if another tab already rotated and saved a newer access token
+  const latestPersisted = readPersistedSession();
+  if (latestPersisted && Date.now() < latestPersisted.expiresAt - 60_000) {
+    currentSession = latestPersisted;
+    return currentSession.accessToken;
+  }
+  if (latestPersisted && latestPersisted.refreshToken) {
+    currentSession = latestPersisted;
+  }
+
   if (!currentSession.refreshToken) {
     currentSession = null;
+    persistSession(null);
     throw new Error('OneDrive のセッション期限が切れました。再度サインインしてください。');
   }
 
@@ -193,7 +294,11 @@ export async function getValidOneDriveAccessToken(): Promise<string> {
 
       const data = (await resp.json().catch(() => ({}))) as MicrosoftTokenResponse;
       if (!resp.ok || !data.access_token) {
-        currentSession = null;
+        // Clear stored session only on permanent auth rejection (expired/revoked), not transient server errors
+        if (resp.status === 400 || resp.status === 401) {
+          currentSession = null;
+          persistSession(null);
+        }
         throw new Error('OneDrive の再認証が必要です。再度サインインしてください。');
       }
 
@@ -204,6 +309,7 @@ export async function getValidOneDriveAccessToken(): Promise<string> {
         expiresAt: Date.now() + expiresInSec * 1000,
         account,
       };
+      persistSession(currentSession);
       return currentSession.accessToken;
     } finally {
       pendingRefreshPromise = null;
@@ -211,6 +317,32 @@ export async function getValidOneDriveAccessToken(): Promise<string> {
   })();
 
   return pendingRefreshPromise;
+}
+
+export async function restoreOneDriveSession(): Promise<OneDriveAccount | null> {
+  if (!isOneDriveConfigured()) return null;
+
+  const session = currentSession ?? readPersistedSession();
+  if (!session) return null;
+
+  currentSession = session;
+
+  // Access token still valid — restore immediately without waiting for network
+  if (Date.now() < session.expiresAt - 60_000) {
+    return session.account;
+  }
+
+  // Needs refresh token exchange; if currently offline, keep persisted session intact for later retry
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return null;
+  }
+
+  try {
+    await getValidOneDriveAccessToken();
+    return currentSession?.account ?? null;
+  } catch {
+    return null;
+  }
 }
 
 export async function connectOneDrivePopup(): Promise<OneDriveAccount> {
@@ -223,6 +355,7 @@ export async function connectOneDrivePopup(): Promise<OneDriveAccount> {
   const codeVerifier = generateRandomBase64Url(48);
   const codeChallenge = await sha256Base64Url(codeVerifier);
   const redirectUri = getOneDriveRedirectUri();
+  const lastEmail = readLastOneDriveEmail();
 
   const authParams = new URLSearchParams({
     client_id: clientId,
@@ -233,7 +366,7 @@ export async function connectOneDrivePopup(): Promise<OneDriveAccount> {
     state,
     code_challenge: codeChallenge,
     code_challenge_method: 'S256',
-    prompt: 'select_account',
+    ...(lastEmail ? { login_hint: lastEmail } : { prompt: 'select_account' }),
   });
 
   const authorizeUrl = `${MICROSOFT_AUTHORIZE_URL}?${authParams.toString()}`;
@@ -356,6 +489,7 @@ export async function connectOneDrivePopup(): Promise<OneDriveAccount> {
     expiresAt: tokens.expiresAt,
     account,
   };
+  persistSession(currentSession);
 
   return account;
 }
