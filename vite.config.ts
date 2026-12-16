@@ -23,7 +23,6 @@ export default defineConfig(() => {
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
           'share-target-sw.js',
-          'auth-callback.html',
         ],
         manifest: {
           id: base,
@@ -99,8 +98,9 @@ export default defineConfig(() => {
         workbox: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           importScripts: [`${base}share-target-sw.js`],
-          navigateFallbackDenylist: [/\/auth-callback\.html$/],
+          navigateFallbackDenylist: [/\/auth-callback\.html(?:\?|$)/],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,woff,woff2}'],
+          globIgnores: ['**/auth-callback.html'],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

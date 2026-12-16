@@ -253,25 +253,36 @@ export async function connectOneDrivePopup(): Promise<OneDriveAccount> {
     let settled = false;
     let expectedState: string | null = state;
     let pollTimer: number | null = null;
+    let closeGraceTimer: number | null = null;
+    const channel =
+      typeof BroadcastChannel !== 'undefined'
+        ? new BroadcastChannel('mindleaf_onedrive_oauth')
+        : null;
 
     const cleanup = () => {
-      window.removeEventListener('message', handleMessage);
+      window.removeEventListener('message', handleWindowMessage);
+      if (channel) {
+        channel.onmessage = null;
+        try {
+          channel.close();
+        } catch {
+          // ignore
+        }
+      }
       if (pollTimer !== null) {
         window.clearInterval(pollTimer);
         pollTimer = null;
       }
+      if (closeGraceTimer !== null) {
+        window.clearTimeout(closeGraceTimer);
+        closeGraceTimer = null;
+      }
     };
 
-    const handleMessage = (event: MessageEvent) => {
-      if (settled) return;
-      if (!isTrustedOAuthOrigin(event.origin)) return;
-      if (event.source !== popup) return;
-
-      const data = event.data as
-        | { type?: string; code?: string; state?: string; error?: string }
-        | null
-        | undefined;
-      if (!data || typeof data.type !== 'string') return;
+    const handlePayload = (
+      data: { type?: string; code?: string; state?: string; error?: string } | null | undefined
+    ) => {
+      if (settled || !data || typeof data.type !== 'string') return;
 
       if (data.type === 'OAUTH_AUTH_ERROR') {
         settled = true;
@@ -285,27 +296,53 @@ export async function connectOneDrivePopup(): Promise<OneDriveAccount> {
         const incomingState = typeof data.state === 'string' ? data.state : '';
         const incomingCode = typeof data.code === 'string' ? data.code : '';
         const savedState = expectedState;
+        if (!savedState || incomingState !== savedState || !incomingCode) {
+          return;
+        }
         expectedState = null; // Single-use state consumption
         settled = true;
         cleanup();
-
-        if (!savedState || incomingState !== savedState || !incomingCode) {
-          reject(new Error('認証状態の検証に失敗しました。もう一度お試しください。'));
-          return;
-        }
         resolve(incomingCode);
       }
     };
 
-    window.addEventListener('message', handleMessage);
+    const handleWindowMessage = (event: MessageEvent) => {
+      if (settled) return;
+      if (!isTrustedOAuthOrigin(event.origin)) return;
+      if (event.source !== popup) return;
+      handlePayload(event.data);
+    };
+
+    window.addEventListener('message', handleWindowMessage);
+
+    if (channel) {
+      channel.onmessage = (event: MessageEvent) => {
+        if (settled) return;
+        handlePayload(event.data);
+      };
+    }
 
     pollTimer = window.setInterval(() => {
       if (settled) return;
-      if (popup.closed) {
-        settled = true;
-        expectedState = null;
-        cleanup();
-        reject(new Error('OneDrive サインインがキャンセルされました。'));
+      let isClosed = false;
+      try {
+        isClosed = popup.closed;
+      } catch {
+        isClosed = false;
+      }
+      if (isClosed) {
+        if (pollTimer !== null) {
+          window.clearInterval(pollTimer);
+          pollTimer = null;
+        }
+        // Grace period so BroadcastChannel message from a closing COOP popup still arrives
+        closeGraceTimer = window.setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          expectedState = null;
+          cleanup();
+          reject(new Error('OneDrive サインインがキャンセルされました。'));
+        }, 1200);
       }
     }, 500);
   });

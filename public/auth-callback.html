@@ -80,14 +80,35 @@
           }
         }
 
+        // 1. Standard same-origin postMessage when window.opener is preserved
         if (window.opener) {
-          window.opener.postMessage(payload, window.location.origin);
-          window.close();
-        } else {
-          if (statusEl && payload.type === 'OAUTH_PKCE_CODE') {
-            statusEl.textContent = '元の MindLeaf 画面に戻ってください。';
-          }
+          try {
+            window.opener.postMessage(payload, window.location.origin);
+          } catch (e) {}
         }
+
+        // 2. Same-origin BroadcastChannel fallback (works even when Microsoft COOP severs window.opener)
+        if (typeof BroadcastChannel !== 'undefined') {
+          try {
+            var ch = new BroadcastChannel('mindleaf_onedrive_oauth');
+            ch.postMessage(payload);
+            setTimeout(function () {
+              try {
+                ch.close();
+              } catch (e) {}
+            }, 300);
+          } catch (e) {}
+        }
+
+        // Attempt to close the popup/tab cleanly
+        setTimeout(function () {
+          try {
+            window.close();
+          } catch (e) {}
+          if (statusEl && payload.type === 'OAUTH_PKCE_CODE') {
+            statusEl.textContent = '認証が完了しました。このタブを閉じて元の MindLeaf 画面へ戻ってください。';
+          }
+        }, 120);
       })();
     </script>
   </body>
