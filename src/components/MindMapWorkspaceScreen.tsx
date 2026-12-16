@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   FileText,
   FolderOpen,
@@ -29,7 +30,11 @@ import {
 import { computeMindMapLayout } from '../utils/mindMapLayout';
 import { useVisualViewportKeyboard } from '../hooks/useVisualViewportKeyboard';
 import type { ThemeMode } from '../hooks/useTheme';
-import { MindMapCanvas, type MindMapCanvasHandle } from './MindMapCanvas';
+import {
+  MindMapCanvas,
+  type MindMapCanvasHandle,
+  type NodeEditCursorMode,
+} from './MindMapCanvas';
 import { NodeActionDock } from './NodeActionDock';
 import { MapListSheet } from './MapListSheet';
 import { MarkdownExportSheet, type MarkdownSheetTab } from './MarkdownExportSheet';
@@ -114,6 +119,7 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
   const [localLayoutMode, setLocalLayoutMode] = useState<LayoutMode>(activeMap.layoutMode);
   const [selectedNodeId, setSelectedNodeId] = useState<string>(activeMap.rootNodeId);
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
+  const [editCursorMode, setEditCursorMode] = useState<NodeEditCursorMode>('SELECT_ALL');
   const [hasEditedInSession, setHasEditedInSession] = useState<boolean>(
     activeMap.nodes.length > 1
   );
@@ -274,7 +280,7 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
   }, []);
 
   const handleStartEditing = useCallback(
-    (nodeId: string) => {
+    (nodeId: string, cursorMode: NodeEditCursorMode = 'SELECT_ALL') => {
       setSelectedNodeId(nodeId);
       setHasEditedInSession(true);
       if (editingNodeId !== nodeId) {
@@ -283,10 +289,37 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
           layoutMode: localLayoutMode,
           selectedNodeId,
         };
+        setEditCursorMode(cursorMode);
         setEditingNodeId(nodeId);
       }
     },
     [editingNodeId, localLayoutMode, localNodes, selectedNodeId]
+  );
+
+  // Start editing by replacing the selected node's text from scratch (direct typing / native IME while selected)
+  const handleStartOverwriteEditing = useCallback(
+    (nodeId: string, initialText: string, syncFlush = false) => {
+      preEditSnapshotRef.current = {
+        nodes: localNodes,
+        layoutMode: localLayoutMode,
+        selectedNodeId: nodeId,
+      };
+      const replacedNodes = updateNodeText(localNodes, nodeId, initialText);
+      const apply = () => {
+        setSelectedNodeId(nodeId);
+        setHasEditedInSession(true);
+        setLocalNodes(replacedNodes);
+        setEditCursorMode('CARET_END');
+        setEditingNodeId(nodeId);
+      };
+      if (syncFlush) {
+        flushSync(apply);
+      } else {
+        apply();
+      }
+      schedulePersist(replacedNodes, localLayoutMode, false);
+    },
+    [localLayoutMode, localNodes, schedulePersist]
   );
 
   const handleChangeNodeText = useCallback(
@@ -386,6 +419,7 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
       setHasEditedInSession(true);
       setLocalNodes(res.nodes);
       setSelectedNodeId(res.newNodeId);
+      setEditCursorMode('SELECT_ALL');
       setEditingNodeId(res.newNodeId);
       schedulePersist(res.nodes, localLayoutMode, true);
     },
@@ -460,6 +494,7 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
       setHasEditedInSession(true);
       setLocalNodes(res.nodes);
       setSelectedNodeId(res.newNodeId);
+      setEditCursorMode('SELECT_ALL');
       setEditingNodeId(res.newNodeId);
       schedulePersist(res.nodes, localLayoutMode, true);
     },
@@ -497,6 +532,7 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
     setLocalNodes(res.nodes);
     setSelectedNodeId(res.newNodeId);
     preEditSnapshotRef.current = null;
+    setEditCursorMode('SELECT_ALL');
     setEditingNodeId(res.newNodeId);
     schedulePersist(res.nodes, localLayoutMode, true);
   }, [
@@ -529,6 +565,7 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
     setLocalNodes(res.nodes);
     setSelectedNodeId(res.newNodeId);
     preEditSnapshotRef.current = null;
+    setEditCursorMode('SELECT_ALL');
     setEditingNodeId(res.newNodeId);
     schedulePersist(res.nodes, localLayoutMode, true);
   }, [
@@ -643,12 +680,16 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
     showSnackbar('操作を元に戻しました');
   }, [schedulePersist, showSnackbar, undoStack]);
 
-  // Arrow-key navigation between nodes using visual layout coordinates (supports RIGHT and BALANCED modes)
-  const handleArrowNavigate = useCallback(
-    (direction: 'UP' | 'DOWN' | 'LEFT' | 'RIGHT') => {
-      const layout = computeMindMapLayout(localNodes, activeMap.rootNodeId, localLayoutMode);
-      const cur = layout.nodeMap.get(selectedNodeId);
-      if (!cur) return;
+  // Shared spatial lookup for arrow-key navigation (supports RIGHT and BALANCED modes)
+  const findArrowTargetNodeId = useCallback(
+    (
+      nodesToSearch: MindNode[],
+      fromNodeId: string,
+      direction: 'UP' | 'DOWN' | 'LEFT' | 'RIGHT'
+    ): string | null => {
+      const layout = computeMindMapLayout(nodesToSearch, activeMap.rootNodeId, localLayoutMode);
+      const cur = layout.nodeMap.get(fromNodeId);
+      if (!cur) return null;
 
       const curCenterY = cur.y + cur.height / 2;
       const pickClosestByY = (candidates: typeof layout.nodes) => {
@@ -719,15 +760,104 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
         }
       }
 
-      if (nextNode) {
-        setSelectedNodeId(nextNode.node.nodeId);
+      return nextNode ? nextNode.node.nodeId : null;
+    },
+    [activeMap.rootNodeId, localLayoutMode]
+  );
+
+  // Arrow-key navigation between nodes when selected
+  const handleArrowNavigate = useCallback(
+    (direction: 'UP' | 'DOWN' | 'LEFT' | 'RIGHT') => {
+      const nextNodeId = findArrowTargetNodeId(localNodes, selectedNodeId, direction);
+      if (nextNodeId) {
+        setSelectedNodeId(nextNodeId);
         requestAnimationFrame(() => {
-          canvasRef.current?.ensureNodeVisible(nextNode.node.nodeId);
+          canvasRef.current?.ensureNodeVisible(nextNodeId);
         });
       }
     },
-    [activeMap.rootNodeId, localLayoutMode, localNodes, selectedNodeId]
+    [findArrowTargetNodeId, localNodes, selectedNodeId]
   );
+
+  // Arrow-key navigation from text boundaries while editing a node
+  const handleCommitAndNavigate = useCallback(
+    (direction: 'UP' | 'DOWN' | 'LEFT' | 'RIGHT', finalText?: string): boolean => {
+      if (!editingNodeId) return false;
+      const editedId = editingNodeId;
+
+      let finalizedNodes =
+        finalText !== undefined ? updateNodeText(localNodes, editedId, finalText) : localNodes;
+      const editedNode = finalizedNodes.find((n) => n.nodeId === editedId);
+      if (editedNode && editedNode.text.trim().length === 0) {
+        const fallback = editedId === activeMap.rootNodeId ? DEFAULT_ROOT_TEXT : DEFAULT_CHILD_TEXT;
+        finalizedNodes = updateNodeText(finalizedNodes, editedId, fallback);
+      }
+
+      const nextNodeId = findArrowTargetNodeId(finalizedNodes, editedId, direction);
+      if (!nextNodeId) {
+        return false;
+      }
+
+      setEditingNodeId(null);
+      if (finalizedNodes !== localNodes) {
+        setLocalNodes(finalizedNodes);
+      }
+
+      const pre = preEditSnapshotRef.current;
+      preEditSnapshotRef.current = null;
+      if (pre && JSON.stringify(pre.nodes) !== JSON.stringify(finalizedNodes)) {
+        pushUndo(pre);
+      }
+
+      schedulePersist(finalizedNodes, localLayoutMode, true);
+      setSelectedNodeId(nextNodeId);
+      requestAnimationFrame(() => {
+        canvasRef.current?.ensureNodeVisible(nextNodeId);
+      });
+      return true;
+    },
+    [
+      activeMap.rootNodeId,
+      editingNodeId,
+      findArrowTargetNodeId,
+      localLayoutMode,
+      localNodes,
+      pushUndo,
+      schedulePersist,
+    ]
+  );
+
+  // Delete currently edited node when Backspace/Delete is pressed on empty text
+  const handleDeleteEmptyNode = useCallback((): boolean => {
+    if (!editingNodeId || editingNodeId === activeMap.rootNodeId) return false;
+    const targetId = editingNodeId;
+
+    const snapshot: HistorySnapshot = preEditSnapshotRef.current ?? {
+      nodes: localNodes,
+      layoutMode: localLayoutMode,
+      selectedNodeId: targetId,
+    };
+
+    const res = deleteNodeSubtree(localNodes, activeMap.rootNodeId, targetId);
+    if (!res) return false;
+
+    preEditSnapshotRef.current = null;
+    pushUndo(snapshot);
+    setEditingNodeId(null);
+    setLocalNodes(res.nodes);
+    setSelectedNodeId(res.nextSelectedId);
+    schedulePersist(res.nodes, localLayoutMode, true);
+    showSnackbar('ノードを削除しました');
+    return true;
+  }, [
+    activeMap.rootNodeId,
+    editingNodeId,
+    localLayoutMode,
+    localNodes,
+    pushUndo,
+    schedulePersist,
+    showSnackbar,
+  ]);
 
   // Helpful keyboard shortcuts for desktop PWA users
   useEffect(() => {
@@ -735,8 +865,10 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
       if (mapListOpen || exportOpen) return;
 
       const targetEl = e.target as HTMLElement | null;
+      const isStandbyEditor = targetEl?.dataset?.standbyEditor === 'true';
       const isFormControl =
         targetEl &&
+        !isStandbyEditor &&
         (targetEl.tagName === 'INPUT' ||
           targetEl.tagName === 'TEXTAREA' ||
           targetEl.tagName === 'SELECT' ||
@@ -783,12 +915,12 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
       } else if (e.key === 'F2' || e.key === ' ') {
         e.preventDefault();
         blurToolbarFocus();
-        handleStartEditing(selectedNodeId);
+        handleStartEditing(selectedNodeId, 'CARET_END');
       } else if (e.key === 'Enter') {
         e.preventDefault();
         blurToolbarFocus();
         if (selectedNodeId === activeMap.rootNodeId) {
-          handleStartEditing(selectedNodeId);
+          handleStartEditing(selectedNodeId, 'CARET_END');
         } else {
           handleAddSibling();
         }
@@ -797,6 +929,37 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
           e.preventDefault();
           blurToolbarFocus();
           handleDeleteSelected();
+        }
+      } else if (!isStandbyEditor && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        // Fallback when standby IME editor isn't focused (e.g. focus was on a toolbar button)
+        const isImeStart = e.key === 'Process' || e.keyCode === 229 || e.isComposing;
+        const isPrintableKeyCode =
+          !e.code ||
+          /^Key[A-Z]$/.test(e.code) ||
+          /^Digit[0-9]$/.test(e.code) ||
+          /^Numpad(?:[0-9]|Decimal|Add|Subtract|Multiply|Divide)$/.test(e.code) ||
+          [
+            'Minus',
+            'Equal',
+            'BracketLeft',
+            'BracketRight',
+            'Backslash',
+            'Semicolon',
+            'Quote',
+            'Comma',
+            'Period',
+            'Slash',
+            'IntlRo',
+            'IntlYen',
+          ].includes(e.code);
+
+        if (isImeStart && isPrintableKeyCode) {
+          blurToolbarFocus();
+          handleStartOverwriteEditing(selectedNodeId, '', true);
+        } else if (!isImeStart && e.key.length === 1) {
+          e.preventDefault();
+          blurToolbarFocus();
+          handleStartOverwriteEditing(selectedNodeId, e.key, true);
         }
       }
     };
@@ -812,6 +975,7 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
     handleArrowNavigate,
     handleDeleteSelected,
     handleStartEditing,
+    handleStartOverwriteEditing,
     handleUndo,
     mapListOpen,
     selectedNodeId,
@@ -832,15 +996,22 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
         layoutMode={localLayoutMode}
         selectedNodeId={selectedNodeId}
         editingNodeId={editingNodeId}
+        editCursorMode={editCursorMode}
+        imeStandbyEnabled={!mapListOpen && !exportOpen}
         keyboardInset={keyboardInset}
         viewportHeight={viewportHeight}
         isDark={theme === 'dark'}
         onSelectNode={handleSelectNode}
         onStartEditing={handleStartEditing}
+        onStartOverwriteEditing={(nodeId, initialText) =>
+          handleStartOverwriteEditing(nodeId, initialText, false)
+        }
         onChangeNodeText={handleChangeNodeText}
         onCommitEditing={handleCommitEditing}
         onCommitAndAddChild={handleCommitAndAddChild}
         onCommitAndAddSibling={handleCommitAndAddSibling}
+        onCommitAndNavigate={handleCommitAndNavigate}
+        onDeleteEmptyNode={handleDeleteEmptyNode}
         onMoveNode={handleMoveNode}
       />
 
@@ -889,7 +1060,10 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
             <button
               type="button"
               disabled={undoStack.length === 0}
-              onClick={handleUndo}
+              onClick={() => {
+                handleUndo();
+                requestAnimationFrame(() => canvasRef.current?.focusStandbyEditor());
+              }}
               aria-label="元に戻す"
               title="元に戻す (Ctrl+Z)"
               className="flex h-10 w-10 items-center justify-center rounded-xl text-[#17211D] dark:text-[#E6EEE9] transition-colors hover:bg-[#F2F6F3] dark:hover:bg-[#24312C] disabled:opacity-30"
@@ -899,7 +1073,10 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
 
             <button
               type="button"
-              onClick={handleToggleLayoutMode}
+              onClick={() => {
+                handleToggleLayoutMode();
+                requestAnimationFrame(() => canvasRef.current?.focusStandbyEditor());
+              }}
               aria-label="レイアウト切替"
               title={`レイアウト切替（現在: ${layoutLabel}）`}
               className="flex h-10 w-10 items-center justify-center rounded-xl text-[#1B6B54] dark:text-[#7AD7B6] transition-colors hover:bg-[#F2F6F3] dark:hover:bg-[#24312C]"
@@ -913,7 +1090,10 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
 
             <button
               type="button"
-              onClick={() => canvasRef.current?.fitToScreen(true)}
+              onClick={() => {
+                canvasRef.current?.fitToScreen(true);
+                requestAnimationFrame(() => canvasRef.current?.focusStandbyEditor());
+              }}
               aria-label="画面にフィット"
               title="全体を表示"
               className="flex h-10 w-10 items-center justify-center rounded-xl text-[#17211D] dark:text-[#E6EEE9] transition-colors hover:bg-[#F2F6F3] dark:hover:bg-[#24312C]"

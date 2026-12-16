@@ -3,6 +3,7 @@ import React, {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -24,10 +25,13 @@ import {
 } from '../utils/mindMapLayout';
 import { canDropNode, getDescendantIds } from '../utils/mindMapTree';
 
+export type NodeEditCursorMode = 'SELECT_ALL' | 'CARET_END';
+
 export interface MindMapCanvasHandle {
   fitToScreen: (animate?: boolean) => void;
   focusNodeForEditing: (nodeId: string) => void;
   ensureNodeVisible: (nodeId: string) => void;
+  focusStandbyEditor: () => void;
 }
 
 interface MindMapCanvasProps {
@@ -37,15 +41,20 @@ interface MindMapCanvasProps {
   layoutMode: LayoutMode;
   selectedNodeId: string;
   editingNodeId: string | null;
+  editCursorMode: NodeEditCursorMode;
+  imeStandbyEnabled: boolean;
   keyboardInset: number;
   viewportHeight: number;
   isDark: boolean;
   onSelectNode: (nodeId: string) => void;
-  onStartEditing: (nodeId: string) => void;
+  onStartEditing: (nodeId: string, cursorMode?: NodeEditCursorMode) => void;
+  onStartOverwriteEditing: (nodeId: string, initialText: string) => void;
   onChangeNodeText: (nodeId: string, text: string) => void;
   onCommitEditing: (finalText?: string) => void;
   onCommitAndAddChild: (finalText?: string) => void;
   onCommitAndAddSibling: (finalText?: string) => void;
+  onCommitAndNavigate: (direction: 'UP' | 'DOWN' | 'LEFT' | 'RIGHT', finalText?: string) => boolean;
+  onDeleteEmptyNode: () => boolean;
   onMoveNode: (draggedNodeId: string, dropTarget: DropTarget) => void;
 }
 
@@ -208,46 +217,130 @@ function useAnimatedLayoutNodes(
 
 interface InlineNodeEditorProps {
   nodeId: string;
+  isEditing: boolean;
+  standbyFocusable: boolean;
   initialText: string;
+  cursorMode: NodeEditCursorMode;
   ariaLabel: string;
   className: string;
+  onStartOverwriteEditing: (nodeId: string, initialText: string) => void;
   onChangeText: (nodeId: string, text: string) => void;
   onCommit: (finalText?: string) => void;
   onCommitAndAddChild: (finalText?: string) => void;
   onCommitAndAddSibling: (finalText?: string) => void;
+  onCommitAndNavigate: (direction: 'UP' | 'DOWN' | 'LEFT' | 'RIGHT', finalText?: string) => boolean;
+  onDeleteEmptyNode: () => boolean;
 }
 
 const InlineNodeEditor: React.FC<InlineNodeEditorProps> = ({
   nodeId,
+  isEditing,
+  standbyFocusable,
   initialText,
+  cursorMode,
   ariaLabel,
   className,
+  onStartOverwriteEditing,
   onChangeText,
   onCommit,
   onCommitAndAddChild,
   onCommitAndAddSibling,
+  onCommitAndNavigate,
+  onDeleteEmptyNode,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const isComposingRef = useRef(false);
   const lastCompositionEndRef = useRef(0);
   const committedRef = useRef(false);
+  const mountedRef = useRef(false);
+  const prevIsEditingRef = useRef(isEditing);
+  const startedByOverwriteRef = useRef(false);
+  const promotedToEditRef = useRef(false);
+  const initialTextRef = useRef(initialText);
+  initialTextRef.current = initialText;
 
-  useEffect(() => {
-    const rafId = requestAnimationFrame(() => {
-      const el = textareaRef.current;
-      if (!el) return;
-      el.focus({ preventScroll: true });
-      el.select();
-      try {
-        el.setSelectionRange(0, el.value.length);
-      } catch {
-        // Fallback already handled by el.select()
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+
+    const wasMounted = mountedRef.current;
+    const wasEditing = prevIsEditingRef.current;
+    mountedRef.current = true;
+    prevIsEditingRef.current = isEditing;
+
+    const isOtherFormControlFocused = () => {
+      const active = document.activeElement as HTMLElement | null;
+      if (!active || active === el) return false;
+      return (
+        active.tagName === 'INPUT' ||
+        active.tagName === 'TEXTAREA' ||
+        active.tagName === 'SELECT' ||
+        active.isContentEditable
+      );
+    };
+
+    const applyEditFocusAndSelection = () => {
+      const target = textareaRef.current;
+      if (!target) return;
+      target.focus({ preventScroll: true });
+      const len = target.value.length;
+      if (cursorMode === 'SELECT_ALL') {
+        target.select();
+        try {
+          target.setSelectionRange(0, len);
+        } catch {
+          // Fallback already handled by target.select()
+        }
+      } else {
+        try {
+          target.setSelectionRange(len, len);
+        } catch {
+          // Ignore selection errors
+        }
       }
-    });
-    return () => cancelAnimationFrame(rafId);
-  }, [nodeId]);
+    };
+
+    if (isEditing) {
+      committedRef.current = false;
+      promotedToEditRef.current = true;
+
+      if (startedByOverwriteRef.current) {
+        // Already focused and either mid-IME composition or holding the first typed char:
+        // do NOT overwrite el.value or touch selection/focus!
+        startedByOverwriteRef.current = false;
+        return;
+      }
+
+      if (!wasMounted || !wasEditing) {
+        el.value = initialTextRef.current;
+        applyEditFocusAndSelection();
+        const rafId = requestAnimationFrame(() => {
+          const target = textareaRef.current;
+          if (target && document.activeElement !== target) {
+            applyEditFocusAndSelection();
+          }
+        });
+        return () => cancelAnimationFrame(rafId);
+      }
+      return;
+    }
+
+    // STANDBY mode (node is selected on desktop, ready to capture native OS IME from keystroke #1)
+    committedRef.current = false;
+    promotedToEditRef.current = false;
+    startedByOverwriteRef.current = false;
+    isComposingRef.current = false;
+    if (el.value !== '') {
+      el.value = '';
+    }
+
+    if (standbyFocusable && !isOtherFormControlFocused()) {
+      el.focus({ preventScroll: true });
+    }
+  }, [nodeId, isEditing, cursorMode, standbyFocusable]);
 
   const safeCommit = () => {
+    if (!isEditing && !promotedToEditRef.current) return;
     if (committedRef.current) return;
     committedRef.current = true;
     const el = textareaRef.current;
@@ -258,28 +351,84 @@ const InlineNodeEditor: React.FC<InlineNodeEditorProps> = ({
     <textarea
       ref={textareaRef}
       rows={1}
-      defaultValue={initialText}
+      defaultValue=""
       maxLength={MAX_NODE_TEXT_LENGTH}
+      data-standby-editor={!isEditing ? 'true' : undefined}
+      tabIndex={isEditing || standbyFocusable ? 0 : -1}
+      aria-hidden={!isEditing ? true : undefined}
       onChange={(e) => {
-        onChangeText(nodeId, e.currentTarget.value);
+        const val = e.currentTarget.value;
+        if (!isEditing && !promotedToEditRef.current) {
+          startedByOverwriteRef.current = true;
+          promotedToEditRef.current = true;
+          onStartOverwriteEditing(nodeId, val);
+          return;
+        }
+        onChangeText(nodeId, val);
       }}
       onCompositionStart={() => {
         isComposingRef.current = true;
+        if (!isEditing && !promotedToEditRef.current) {
+          startedByOverwriteRef.current = true;
+          promotedToEditRef.current = true;
+          onStartOverwriteEditing(nodeId, '');
+        }
       }}
       onCompositionEnd={(e) => {
         isComposingRef.current = false;
         lastCompositionEndRef.current = performance.now();
-        onChangeText(nodeId, e.currentTarget.value);
+        const val = e.currentTarget.value;
+        if (!isEditing && !promotedToEditRef.current) {
+          if (val.length > 0) {
+            startedByOverwriteRef.current = true;
+            promotedToEditRef.current = true;
+            onStartOverwriteEditing(nodeId, val);
+          }
+          return;
+        }
+        onChangeText(nodeId, val);
       }}
       onKeyDown={(e) => {
-        // Prevent canvas/global hotkeys from intercepting while typing
-        e.stopPropagation();
-
         const isImeActive =
           isComposingRef.current ||
           e.nativeEvent.isComposing ||
           e.keyCode === 229 ||
           e.key === 'Process';
+
+        // STANDBY mode: let canvas shortcuts bubble to window, let native typing/IME flow into this textarea
+        if (!isEditing && !promotedToEditRef.current) {
+          if (isImeActive) {
+            e.stopPropagation();
+            return;
+          }
+
+          if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+            e.preventDefault();
+            return;
+          }
+
+          if (
+            e.key === 'ArrowUp' ||
+            e.key === 'ArrowDown' ||
+            e.key === 'ArrowLeft' ||
+            e.key === 'ArrowRight' ||
+            e.key === 'Tab' ||
+            e.key === 'Enter' ||
+            e.key === 'Backspace' ||
+            e.key === 'Delete' ||
+            e.key === 'F2' ||
+            e.key === ' '
+          ) {
+            e.preventDefault();
+            return;
+          }
+
+          e.stopPropagation();
+          return;
+        }
+
+        // EDITING mode: prevent canvas/global hotkeys from intercepting while typing
+        e.stopPropagation();
 
         if (e.key === 'Tab') {
           if (isImeActive) return;
@@ -289,6 +438,58 @@ const InlineNodeEditor: React.FC<InlineNodeEditorProps> = ({
           const el = textareaRef.current;
           onCommitAndAddChild(el ? el.value : undefined);
           return;
+        }
+
+        if ((e.key === 'Backspace' || e.key === 'Delete') && !isImeActive) {
+          const el = textareaRef.current;
+          if (el && el.value.length === 0) {
+            e.preventDefault();
+            if (committedRef.current) return;
+            if (onDeleteEmptyNode()) {
+              committedRef.current = true;
+            }
+            return;
+          }
+        }
+
+        if (
+          !isImeActive &&
+          !e.shiftKey &&
+          !e.metaKey &&
+          !e.ctrlKey &&
+          !e.altKey &&
+          (e.key === 'ArrowLeft' ||
+            e.key === 'ArrowRight' ||
+            e.key === 'ArrowUp' ||
+            e.key === 'ArrowDown')
+        ) {
+          const el = textareaRef.current;
+          if (el) {
+            const start = el.selectionStart ?? 0;
+            const end = el.selectionEnd ?? 0;
+            const len = el.value.length;
+            const isCollapsed = start === end;
+
+            let dir: 'UP' | 'DOWN' | 'LEFT' | 'RIGHT' | null = null;
+            if (e.key === 'ArrowLeft' && isCollapsed && start === 0) {
+              dir = 'LEFT';
+            } else if (e.key === 'ArrowRight' && isCollapsed && end === len) {
+              dir = 'RIGHT';
+            } else if (e.key === 'ArrowUp' && !el.value.slice(0, start).includes('\n')) {
+              dir = 'UP';
+            } else if (e.key === 'ArrowDown' && !el.value.slice(end).includes('\n')) {
+              dir = 'DOWN';
+            }
+
+            if (dir) {
+              if (committedRef.current) return;
+              if (onCommitAndNavigate(dir, el.value)) {
+                e.preventDefault();
+                committedRef.current = true;
+              }
+              return;
+            }
+          }
         }
 
         if (e.key === 'Enter' && !e.shiftKey) {
@@ -314,7 +515,11 @@ const InlineNodeEditor: React.FC<InlineNodeEditorProps> = ({
       }}
       enterKeyHint="done"
       aria-label={ariaLabel}
-      className={`select-text ${className}`}
+      className={
+        isEditing
+          ? `select-text ${className}`
+          : 'pointer-events-none absolute inset-0 h-full w-full resize-none overflow-hidden bg-transparent opacity-0 outline-none select-none caret-transparent'
+      }
     />
   );
 };
@@ -328,15 +533,20 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
       layoutMode,
       selectedNodeId,
       editingNodeId,
+      editCursorMode,
+      imeStandbyEnabled,
       keyboardInset,
       viewportHeight,
       isDark,
       onSelectNode,
       onStartEditing,
+      onStartOverwriteEditing,
       onChangeNodeText,
       onCommitEditing,
       onCommitAndAddChild,
       onCommitAndAddSibling,
+      onCommitAndNavigate,
+      onDeleteEmptyNode,
       onMoveNode,
     },
     ref
@@ -532,14 +742,32 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
       [animateCameraTo]
     );
 
+    const lastPointerTypeRef = useRef<string>('mouse');
+    const isFinePointer =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(pointer: fine)').matches;
+
+    const focusStandbyEditor = useCallback(() => {
+      if (!imeStandbyEnabled || editingNodeId) return;
+      if (!isFinePointer || lastPointerTypeRef.current === 'touch') return;
+      const standby = containerRef.current?.querySelector<HTMLTextAreaElement>(
+        'textarea[data-standby-editor="true"]'
+      );
+      if (standby && document.activeElement !== standby) {
+        standby.focus({ preventScroll: true });
+      }
+    }, [editingNodeId, imeStandbyEnabled, isFinePointer]);
+
     useImperativeHandle(
       ref,
       () => ({
         fitToScreen,
         focusNodeForEditing,
         ensureNodeVisible,
+        focusStandbyEditor,
       }),
-      [fitToScreen, focusNodeForEditing, ensureNodeVisible]
+      [fitToScreen, focusNodeForEditing, ensureNodeVisible, focusStandbyEditor]
     );
 
     // Fit screen automatically on initial map load or map switch
@@ -660,6 +888,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
     } | null>(null);
     const nodePressRef = useRef<{
       pointerId: number;
+      pointerType: string;
       nodeId: string;
       startX: number;
       startY: number;
@@ -667,6 +896,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
       dragging: boolean;
       moved: boolean;
     } | null>(null);
+    const lastMouseClickRef = useRef<{ nodeId: string; time: number } | null>(null);
 
     const clearLongPressTimer = () => {
       if (nodePressRef.current?.timer !== null && nodePressRef.current?.timer !== undefined) {
@@ -713,6 +943,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
     }, []);
 
     const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+      lastPointerTypeRef.current = e.pointerType;
       // Ignore if clicking directly on the active textarea
       if ((e.target as HTMLElement).tagName === 'TEXTAREA') return;
 
@@ -770,6 +1001,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
       e: React.PointerEvent<HTMLDivElement>,
       ln: LayoutNode
     ) => {
+      lastPointerTypeRef.current = e.pointerType;
       if (editingNodeId === ln.node.nodeId) {
         return;
       }
@@ -790,8 +1022,14 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
       containerRef.current?.setPointerCapture(e.pointerId);
 
       const isRoot = ln.node.nodeId === rootNodeId;
+      const active = document.activeElement as HTMLElement | null;
+      if (active && active.tagName === 'BUTTON') {
+        active.blur();
+      }
+
       const pressRecord = {
         pointerId: e.pointerId,
+        pointerType: e.pointerType,
         nodeId: ln.node.nodeId,
         startX: e.clientX,
         startY: e.clientY,
@@ -937,8 +1175,24 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
             onMoveNode(currentDrag.nodeId, currentDrag.dropTarget);
           }
         } else if (!np.moved) {
-          // Quick tap -> immediately select & start in-place edit!
-          onStartEditing(nodeId);
+          if (np.pointerType === 'mouse') {
+            const now = performance.now();
+            const prev = lastMouseClickRef.current;
+            if (prev && prev.nodeId === nodeId && now - prev.time <= 350) {
+              // Mouse double-click -> preserve existing text & place caret at end
+              lastMouseClickRef.current = null;
+              onStartEditing(nodeId, 'CARET_END');
+            } else {
+              // Mouse single-click -> select node cleanly & focus standby IME editor
+              lastMouseClickRef.current = { nodeId, time: now };
+              onSelectNode(nodeId);
+              focusStandbyEditor();
+              requestAnimationFrame(() => focusStandbyEditor());
+            }
+          } else {
+            // Touch / pen tap -> immediate in-place edit with select-all
+            onStartEditing(nodeId, 'SELECT_ALL');
+          }
         }
         return;
       }
@@ -949,6 +1203,8 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
         panOriginRef.current = null;
         if (wasTap && editingNodeId) {
           onCommitEditing();
+        } else if (wasTap && e.pointerType === 'mouse') {
+          requestAnimationFrame(() => focusStandbyEditor());
         }
       }
     };
@@ -1088,6 +1344,9 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
             const isDragged = draggedSubtreeIds.has(ln.node.nodeId);
             const branchColor = getBranchColor(ln.colorIndex);
 
+            const standbyFocusable =
+              imeStandbyEnabled && isFinePointer && lastPointerTypeRef.current !== 'touch';
+
             if (isRoot) {
               return (
                 <div
@@ -1107,22 +1366,29 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
                   }}
                   className="flex cursor-pointer items-center justify-center rounded-[26px] bg-[#1B6B54] dark:bg-[#7AD7B6] px-6 py-3 text-white dark:text-[#0B261E] transition-shadow duration-150"
                 >
-                  {isEditing ? (
+                  {!isEditing && (
+                    <div className="w-full break-words text-center text-[16px] font-bold leading-[24px] whitespace-pre-wrap">
+                      {ln.node.text || DEFAULT_ROOT_TEXT}
+                    </div>
+                  )}
+                  {(isSelected || isEditing) && (
                     <InlineNodeEditor
                       key={ln.node.nodeId}
                       nodeId={ln.node.nodeId}
+                      isEditing={isEditing}
+                      standbyFocusable={standbyFocusable}
                       initialText={computedLayout.nodeMap.get(ln.node.nodeId)?.node.text ?? ln.node.text}
+                      cursorMode={editCursorMode}
                       ariaLabel="メインテーマを編集"
                       className="h-full w-full resize-none overflow-hidden bg-transparent text-center text-[16px] font-bold leading-[24px] text-white dark:text-[#0B261E] outline-none placeholder:text-white/60 dark:placeholder:text-[#0B261E]/60"
+                      onStartOverwriteEditing={onStartOverwriteEditing}
                       onChangeText={onChangeNodeText}
                       onCommit={onCommitEditing}
                       onCommitAndAddChild={onCommitAndAddChild}
                       onCommitAndAddSibling={onCommitAndAddSibling}
+                      onCommitAndNavigate={onCommitAndNavigate}
+                      onDeleteEmptyNode={onDeleteEmptyNode}
                     />
-                  ) : (
-                    <div className="w-full break-words text-center text-[16px] font-bold leading-[24px] whitespace-pre-wrap">
-                      {ln.node.text || DEFAULT_ROOT_TEXT}
-                    </div>
                   )}
                 </div>
               );
@@ -1150,22 +1416,29 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
                 }}
                 className="flex cursor-pointer items-center rounded-[10px] px-2.5 py-0.5 text-[#17211D] dark:text-[#E6EEE9] transition-opacity duration-150"
               >
-                {isEditing ? (
+                {!isEditing && (
+                  <div className={`w-full break-words whitespace-pre-wrap ${fontSize}`}>
+                    {ln.node.text || DEFAULT_CHILD_TEXT}
+                  </div>
+                )}
+                {(isSelected || isEditing) && (
                   <InlineNodeEditor
                     key={ln.node.nodeId}
                     nodeId={ln.node.nodeId}
+                    isEditing={isEditing}
+                    standbyFocusable={standbyFocusable}
                     initialText={computedLayout.nodeMap.get(ln.node.nodeId)?.node.text ?? ln.node.text}
+                    cursorMode={editCursorMode}
                     ariaLabel="トピックを編集"
                     className={`h-full w-full resize-none overflow-hidden bg-transparent outline-none ${fontSize} text-[#17211D] dark:text-[#E6EEE9]`}
+                    onStartOverwriteEditing={onStartOverwriteEditing}
                     onChangeText={onChangeNodeText}
                     onCommit={onCommitEditing}
                     onCommitAndAddChild={onCommitAndAddChild}
                     onCommitAndAddSibling={onCommitAndAddSibling}
+                    onCommitAndNavigate={onCommitAndNavigate}
+                    onDeleteEmptyNode={onDeleteEmptyNode}
                   />
-                ) : (
-                  <div className={`w-full break-words whitespace-pre-wrap ${fontSize}`}>
-                    {ln.node.text || DEFAULT_CHILD_TEXT}
-                  </div>
                 )}
               </div>
             );
