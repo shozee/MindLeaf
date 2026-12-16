@@ -411,10 +411,10 @@ export const MarkdownExportSheet: React.FC<MarkdownExportSheetProps> = ({
                     <p className="truncate text-xs font-semibold text-[#17211D] dark:text-[#E6EEE9]">
                       {importFilename
                         ? importFilename
-                        : '.opml / .md ファイルをドロップまたは選択'}
+                        : '.md / .opml ファイルをドロップまたは選択'}
                     </p>
                     <p className="text-[11px] text-[#5A6B63] dark:text-[#94A89E]">
-                      OPML (XML) と Markdown を自動判別して階層化します
+                      Markdown と OPML (XML) を自動判別して階層化します
                     </p>
                   </div>
                 </div>
@@ -422,7 +422,7 @@ export const MarkdownExportSheet: React.FC<MarkdownExportSheetProps> = ({
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept=".opml,.xml,.md,.markdown,.txt,text/x-opml,application/xml,text/xml,text/markdown,text/plain"
+                  accept=".md,.markdown,.txt,.opml,.xml,text/markdown,text/plain,text/x-opml,application/xml,text/xml"
                   onChange={handleFileChange}
                   className="hidden"
                 />
@@ -436,13 +436,13 @@ export const MarkdownExportSheet: React.FC<MarkdownExportSheetProps> = ({
                 </button>
               </div>
 
-              {/* Paste OPML or Markdown textarea */}
+              {/* Paste Markdown or OPML textarea */}
               <div className="flex flex-col">
                 <label
                   htmlFor="markdown-import-textarea"
                   className="mb-1.5 text-xs font-semibold text-[#5A6B63] dark:text-[#94A89E]"
                 >
-                  OPML または Markdown テキストを貼り付け
+                  Markdown または OPML テキストを貼り付け
                 </label>
                 <textarea
                   id="markdown-import-textarea"
@@ -451,7 +451,7 @@ export const MarkdownExportSheet: React.FC<MarkdownExportSheetProps> = ({
                     setImportText(e.target.value);
                     setSharedBanner(false);
                   }}
-                  placeholder={`<opml version="2.0">...</opml>\nまたは\n# メインテーマ\n## トピック1\n- 詳細`}
+                  placeholder={`# メインテーマ\n## トピック1\n- 詳細\n\n（OPML / XML 形式も貼り付け可能）`}
                   rows={7}
                   className="font-mono-code w-full resize-none rounded-2xl border border-[#DCE6DF] dark:border-[#2A3832] bg-[#F7FAF8] dark:bg-[#111614] p-3.5 text-[13px] leading-relaxed text-[#17211D] dark:text-[#E6EEE9] outline-none placeholder:text-[#8A9B93] focus:border-[#1B6B54] dark:focus:border-[#7AD7B6]"
                 />

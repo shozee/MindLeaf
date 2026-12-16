@@ -231,17 +231,6 @@ export const MapListSheet: React.FC<MapListSheetProps> = ({
                 <div className="flex items-center gap-1 rounded-lg bg-[#E9F0EC] dark:bg-[#1E2824] p-0.5">
                   <button
                     type="button"
-                    onClick={() => onChangeDefaultFileFormat('opml')}
-                    className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-                      defaultFileFormat === 'opml'
-                        ? 'bg-white dark:bg-[#111614] text-[#1B6B54] dark:text-[#7AD7B6] shadow-xs'
-                        : 'text-[#5A6B63] dark:text-[#94A89E]'
-                    }`}
-                  >
-                    .opml
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => onChangeDefaultFileFormat('md')}
                     className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
                       defaultFileFormat === 'md'
@@ -250,6 +239,17 @@ export const MapListSheet: React.FC<MapListSheetProps> = ({
                     }`}
                   >
                     .md
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeDefaultFileFormat('opml')}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                      defaultFileFormat === 'opml'
+                        ? 'bg-white dark:bg-[#111614] text-[#1B6B54] dark:text-[#7AD7B6] shadow-xs'
+                        : 'text-[#5A6B63] dark:text-[#94A89E]'
+                    }`}
+                  >
+                    .opml
                   </button>
                 </div>
               </div>
@@ -263,7 +263,7 @@ export const MapListSheet: React.FC<MapListSheetProps> = ({
                     OneDrive 自動同期
                   </p>
                   <p className="text-[11px] leading-snug text-[#5A6B63] dark:text-[#94A89E]">
-                    PC・Android 間で専用フォルダに .opml / .md を自動保存
+                    PC・Android 間で専用フォルダに .md / .opml を自動保存
                   </p>
                 </div>
               </div>
@@ -355,17 +355,6 @@ export const MapListSheet: React.FC<MapListSheetProps> = ({
                   <div className="flex items-center gap-1 rounded-lg bg-[#E9F0EC] dark:bg-[#1E2824] p-0.5">
                     <button
                       type="button"
-                      onClick={() => onChangeDefaultFileFormat('opml')}
-                      className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-                        defaultFileFormat === 'opml'
-                          ? 'bg-white dark:bg-[#111614] text-[#1B6B54] dark:text-[#7AD7B6] shadow-xs'
-                          : 'text-[#5A6B63] dark:text-[#94A89E]'
-                      }`}
-                    >
-                      .opml
-                    </button>
-                    <button
-                      type="button"
                       onClick={() => onChangeDefaultFileFormat('md')}
                       className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
                         defaultFileFormat === 'md'
@@ -374,6 +363,17 @@ export const MapListSheet: React.FC<MapListSheetProps> = ({
                       }`}
                     >
                       .md
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeDefaultFileFormat('opml')}
+                      className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                        defaultFileFormat === 'opml'
+                          ? 'bg-white dark:bg-[#111614] text-[#1B6B54] dark:text-[#7AD7B6] shadow-xs'
+                          : 'text-[#5A6B63] dark:text-[#94A89E]'
+                      }`}
+                    >
+                      .opml
                     </button>
                   </div>
                 </div>
@@ -385,7 +385,7 @@ export const MapListSheet: React.FC<MapListSheetProps> = ({
                     前回のフォルダ「{rememberedFolderName}」
                   </p>
                   <p className="text-[11px] text-[#5A6B63] dark:text-[#94A89E]">
-                    PC ローカルフォルダの .opml / .md に再接続
+                    PC ローカルフォルダの .md / .opml に再接続
                   </p>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -417,7 +417,7 @@ export const MapListSheet: React.FC<MapListSheetProps> = ({
                       PC ローカルフォルダと直接連携
                     </p>
                     <p className="text-[11px] leading-snug text-[#5A6B63] dark:text-[#94A89E]">
-                      ローカルの .opml / .md フォルダを直接読み書き
+                      ローカルの .md / .opml フォルダを直接読み書き
                     </p>
                   </div>
                 </div>

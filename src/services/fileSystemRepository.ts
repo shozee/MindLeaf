@@ -204,7 +204,7 @@ export async function readMapsFromDirectory(
       const sanitized = sanitizeNodes(parsed.nodes, 'root');
       const title = deriveTitleFromNodes(sanitized, 'root');
       const modified = new Date(file.lastModified || Date.now());
-      const layoutMode: LayoutMode = layoutPrefs[entry.name] === 'BALANCED' ? 'BALANCED' : 'RIGHT';
+      const layoutMode: LayoutMode = layoutPrefs[entry.name] === 'RIGHT' ? 'RIGHT' : 'BALANCED';
 
       maps.push({
         id: makeFileMapId(entry.name),

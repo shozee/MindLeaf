@@ -75,7 +75,7 @@ function sanitizeOneDriveFileName(rawName: string): string {
     .replace(/[/\\:*?"<>|\u0000-\u001f]/g, '_')
     .replace(/\.\.+/g, '_')
     .trim();
-  return cleaned || 'mindmap.opml';
+  return cleaned || 'mindmap.md';
 }
 
 function makeOneDriveMapId(itemId: string): string {
@@ -183,10 +183,8 @@ export async function readMapsFromOneDrive(options?: {
         cached.lastModified === lastModKey &&
         cached.name === item.name
       ) {
-        const preferredLayout: LayoutMode =
-          layoutPrefs[item.id] === 'BALANCED' || layoutPrefs[item.name] === 'BALANCED'
-            ? 'BALANCED'
-            : 'RIGHT';
+        const savedPref = layoutPrefs[item.id] ?? layoutPrefs[item.name];
+        const preferredLayout: LayoutMode = savedPref === 'RIGHT' ? 'RIGHT' : 'BALANCED';
         return {
           ...cached.doc,
           layoutMode: preferredLayout,
@@ -207,10 +205,8 @@ export async function readMapsFromOneDrive(options?: {
         const updatedAt = item.lastModifiedDateTime
           ? new Date(item.lastModifiedDateTime)
           : createdAt;
-        const layoutMode: LayoutMode =
-          layoutPrefs[item.id] === 'BALANCED' || layoutPrefs[item.name] === 'BALANCED'
-            ? 'BALANCED'
-            : 'RIGHT';
+        const savedPref = layoutPrefs[item.id] ?? layoutPrefs[item.name];
+        const layoutMode: LayoutMode = savedPref === 'RIGHT' ? 'RIGHT' : 'BALANCED';
 
         const doc: MindMapDocument = {
           id: makeOneDriveMapId(item.id),

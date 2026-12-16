@@ -75,9 +75,9 @@ function MindLeafApp() {
   const [rememberedHandle, setRememberedHandle] = useState<FSDirectoryHandle | null>(null);
   const [defaultFileFormat, setDefaultFileFormat] = useState<LocalFileFormat>(() => {
     try {
-      return localStorage.getItem(DEFAULT_FORMAT_STORAGE_KEY) === 'md' ? 'md' : 'opml';
+      return localStorage.getItem(DEFAULT_FORMAT_STORAGE_KEY) === 'opml' ? 'opml' : 'md';
     } catch {
-      return 'opml';
+      return 'md';
     }
   });
 
@@ -119,7 +119,7 @@ function MindLeafApp() {
         const created = await createMapInDirectory(
           handle,
           initialNodes,
-          'RIGHT',
+          'BALANCED',
           defaultFileFormat
         );
         folderMaps = [created];
@@ -215,7 +215,7 @@ function MindLeafApp() {
                 colorIndex: 0,
               },
             ],
-            'RIGHT',
+            'BALANCED',
             defaultFileFormat,
             []
           );
@@ -396,7 +396,7 @@ function MindLeafApp() {
           .filter((n): n is string => Boolean(n));
         const created = await createMapInOneDrive(
           initialNodes,
-          'RIGHT',
+          'BALANCED',
           defaultFileFormat,
           existingNames
         );
@@ -406,7 +406,7 @@ function MindLeafApp() {
         const created = await createMapInDirectory(
           dirHandleRef.current,
           initialNodes,
-          'RIGHT',
+          'BALANCED',
           defaultFileFormat
         );
         setMaps((prev) => [created, ...prev]);
@@ -487,7 +487,7 @@ function MindLeafApp() {
                   colorIndex: 0,
                 },
               ],
-              'RIGHT',
+              'BALANCED',
               defaultFileFormat,
               []
             );
@@ -514,7 +514,7 @@ function MindLeafApp() {
                   colorIndex: 0,
                 },
               ],
-              'RIGHT',
+              'BALANCED',
               defaultFileFormat
             );
             setMaps([created]);

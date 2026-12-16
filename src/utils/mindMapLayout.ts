@@ -5,7 +5,7 @@ import {
   type LayoutNode,
   type MindNode,
 } from '../types/mindmap';
-import { getChildren } from './mindMapTree';
+import { getChildren, resolveDepth1Sides } from './mindMapTree';
 
 export const LEVEL_HORIZONTAL_GAP = 54;
 export const SIBLING_VERTICAL_GAP = 10;
@@ -293,16 +293,14 @@ export function computeMindMapLayout(
   if (layoutMode === 'RIGHT') {
     rightBranches = tree.children;
   } else {
-    // BALANCED: distribute subtrees greedily by height to keep left/right heights balanced
-    let rightHeight = 0;
-    let leftHeight = 0;
+    // BALANCED: keep each depth-1 branch on its pinned/stable side and preserve vertical order
+    // (never flip existing nodes left/right or swap vertical order when subtrees grow or siblings are added)
+    const sideMap = resolveDepth1Sides(nodes, root.nodeId);
     for (const child of tree.children) {
-      if (rightHeight <= leftHeight) {
-        rightBranches.push(child);
-        rightHeight += child.subtreeHeight + depth1Gap;
-      } else {
+      if (sideMap.get(child.node.nodeId) === 'LEFT') {
         leftBranches.push(child);
-        leftHeight += child.subtreeHeight + depth1Gap;
+      } else {
+        rightBranches.push(child);
       }
     }
   }

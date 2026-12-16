@@ -1108,8 +1108,8 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
                 setMarkdownTab('export');
                 setExportOpen(true);
               }}
-              aria-label="OPML・Markdown 出力・読み込み"
-              title="OPML / Markdown 出力・読み込み"
+              aria-label="Markdown・OPML 出力・読み込み"
+              title="Markdown / OPML 出力・読み込み"
               className="flex h-10 w-10 items-center justify-center rounded-xl text-[#17211D] dark:text-[#E6EEE9] transition-colors hover:bg-[#F2F6F3] dark:hover:bg-[#24312C]"
             >
               <FileText className="h-[19px] w-[19px]" />

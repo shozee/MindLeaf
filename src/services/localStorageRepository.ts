@@ -32,12 +32,17 @@ export function sanitizeNodes(nodes: MindNode[], rootNodeId = 'root'): MindNode[
       nodeId === rootNodeId || !node.parentId
         ? ''
         : sanitizeId(node.parentId, rootNodeId);
+    const side =
+      parentId === rootNodeId && (node.side === 'LEFT' || node.side === 'RIGHT')
+        ? node.side
+        : undefined;
     return {
       nodeId,
       parentId,
       text: String(node.text ?? '').slice(0, MAX_NODE_TEXT_LENGTH),
       orderIndex: Math.max(0, Math.min(1000, Math.floor(Number(node.orderIndex) || 0))),
       colorIndex: Math.max(0, Math.min(10, Math.floor(Number(node.colorIndex) || 0))),
+      ...(side ? { side } : {}),
     };
   });
 
@@ -75,7 +80,7 @@ function parseDate(value: unknown): Date | null {
 
 export function createLocalMap(
   initialTitle = DEFAULT_ROOT_TEXT,
-  layoutMode: LayoutMode = 'RIGHT'
+  layoutMode: LayoutMode = 'BALANCED'
 ): MindMapDocument {
   const cleanTitle = (initialTitle.trim() || DEFAULT_ROOT_TEXT).slice(0, MAX_TITLE_LENGTH);
   const now = new Date();
@@ -100,7 +105,7 @@ export function createLocalMap(
 
 export function createLocalMapWithNodes(
   nodes: MindNode[],
-  layoutMode: LayoutMode = 'RIGHT'
+  layoutMode: LayoutMode = 'BALANCED'
 ): MindMapDocument {
   const sanitized = sanitizeNodes(nodes, 'root');
   const title = deriveTitleFromNodes(sanitized, 'root');
@@ -136,7 +141,7 @@ export function loadLocalMaps(): MindMapDocument[] {
         typeof item.rootNodeId === 'string' && item.rootNodeId ? item.rootNodeId : 'root';
       const rawNodes = Array.isArray(item.nodes) ? (item.nodes as MindNode[]) : [];
       const nodes = sanitizeNodes(rawNodes, rootNodeId);
-      const layoutMode: LayoutMode = item.layoutMode === 'BALANCED' ? 'BALANCED' : 'RIGHT';
+      const layoutMode: LayoutMode = item.layoutMode === 'RIGHT' ? 'RIGHT' : 'BALANCED';
       const title =
         typeof item.title === 'string' && item.title.trim().length > 0
           ? item.title.slice(0, MAX_TITLE_LENGTH)

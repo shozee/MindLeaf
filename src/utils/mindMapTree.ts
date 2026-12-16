@@ -69,19 +69,83 @@ function normalizeSiblingOrder(nodes: MindNode[], parentId: string, orderedIds: 
   );
 }
 
+export function resolveDepth1Sides(
+  nodes: MindNode[],
+  rootNodeId: string
+): Map<string, 'LEFT' | 'RIGHT'> {
+  const depth1 = getChildren(nodes, rootNodeId);
+  const sideMap = new Map<string, 'LEFT' | 'RIGHT'>();
+  let rightCount = 0;
+  let leftCount = 0;
+
+  for (const child of depth1) {
+    if (child.side === 'RIGHT') {
+      sideMap.set(child.nodeId, 'RIGHT');
+      rightCount += 1;
+    } else if (child.side === 'LEFT') {
+      sideMap.set(child.nodeId, 'LEFT');
+      leftCount += 1;
+    }
+  }
+
+  for (const child of depth1) {
+    if (sideMap.has(child.nodeId)) continue;
+    if (rightCount <= leftCount) {
+      sideMap.set(child.nodeId, 'RIGHT');
+      rightCount += 1;
+    } else {
+      sideMap.set(child.nodeId, 'LEFT');
+      leftCount += 1;
+    }
+  }
+
+  return sideMap;
+}
+
+function pinDepth1Sides(
+  nodes: MindNode[],
+  rootNodeId: string
+): { nodes: MindNode[]; sideMap: Map<string, 'LEFT' | 'RIGHT'> } {
+  const sideMap = resolveDepth1Sides(nodes, rootNodeId);
+  const pinned = nodes.map((n) => {
+    if (n.parentId === rootNodeId) {
+      const side = sideMap.get(n.nodeId);
+      if (side && n.side !== side) {
+        return { ...n, side };
+      }
+    } else if (n.side !== undefined) {
+      const { side: _removed, ...rest } = n;
+      return rest;
+    }
+    return n;
+  });
+  return { nodes: pinned, sideMap };
+}
+
+function pickBalancedNewSide(sideMap: Map<string, 'LEFT' | 'RIGHT'>): 'LEFT' | 'RIGHT' {
+  let rightCount = 0;
+  let leftCount = 0;
+  for (const side of sideMap.values()) {
+    if (side === 'LEFT') leftCount += 1;
+    else rightCount += 1;
+  }
+  return rightCount <= leftCount ? 'RIGHT' : 'LEFT';
+}
+
 export function addChildNode(
   nodes: MindNode[],
   rootNodeId: string,
   parentId: string
 ): { nodes: MindNode[]; newNodeId: string } | null {
   if (nodes.length >= MAX_NODES) return null;
-  const parent = nodes.find((n) => n.nodeId === parentId);
+  const { nodes: pinnedNodes, sideMap } = pinDepth1Sides(nodes, rootNodeId);
+  const parent = pinnedNodes.find((n) => n.nodeId === parentId);
   if (!parent) return null;
 
-  const existingChildren = getChildren(nodes, parentId);
+  const existingChildren = getChildren(pinnedNodes, parentId);
   const colorIndex =
     parentId === rootNodeId
-      ? pickLeastUsedColorIndex(nodes, rootNodeId)
+      ? pickLeastUsedColorIndex(pinnedNodes, rootNodeId)
       : parent.colorIndex;
 
   const newNodeId = generateNodeId();
@@ -91,10 +155,11 @@ export function addChildNode(
     text: DEFAULT_CHILD_TEXT,
     orderIndex: existingChildren.length,
     colorIndex,
+    ...(parentId === rootNodeId ? { side: pickBalancedNewSide(sideMap) } : {}),
   };
 
   return {
-    nodes: [...nodes, newNode],
+    nodes: [...pinnedNodes, newNode],
     newNodeId,
   };
 }
@@ -105,17 +170,18 @@ export function addSiblingNode(
   selectedNodeId: string
 ): { nodes: MindNode[]; newNodeId: string } | null {
   if (selectedNodeId === rootNodeId || nodes.length >= MAX_NODES) return null;
-  const selected = nodes.find((n) => n.nodeId === selectedNodeId);
+  const { nodes: pinnedNodes, sideMap } = pinDepth1Sides(nodes, rootNodeId);
+  const selected = pinnedNodes.find((n) => n.nodeId === selectedNodeId);
   if (!selected || !selected.parentId) return null;
 
   const parentId = selected.parentId;
-  const siblings = getChildren(nodes, parentId);
+  const siblings = getChildren(pinnedNodes, parentId);
   const selectedIdx = siblings.findIndex((s) => s.nodeId === selectedNodeId);
   const insertAt = selectedIdx >= 0 ? selectedIdx + 1 : siblings.length;
 
   const colorIndex =
     parentId === rootNodeId
-      ? pickLeastUsedColorIndex(nodes, rootNodeId)
+      ? pickLeastUsedColorIndex(pinnedNodes, rootNodeId)
       : selected.colorIndex;
 
   const newNodeId = generateNodeId();
@@ -125,12 +191,15 @@ export function addSiblingNode(
     text: DEFAULT_CHILD_TEXT,
     orderIndex: insertAt,
     colorIndex,
+    ...(parentId === rootNodeId
+      ? { side: sideMap.get(selectedNodeId) ?? 'RIGHT' }
+      : {}),
   };
 
   const orderedIds = siblings.map((s) => s.nodeId);
   orderedIds.splice(insertAt, 0, newNodeId);
 
-  const nextNodes = normalizeSiblingOrder([...nodes, newNode], parentId, orderedIds);
+  const nextNodes = normalizeSiblingOrder([...pinnedNodes, newNode], parentId, orderedIds);
   return {
     nodes: nextNodes,
     newNodeId,
@@ -143,25 +212,30 @@ export function deleteNodeSubtree(
   selectedNodeId: string
 ): { nodes: MindNode[]; nextSelectedId: string } | null {
   if (selectedNodeId === rootNodeId) return null;
-  const target = nodes.find((n) => n.nodeId === selectedNodeId);
+  const { nodes: pinnedNodes, sideMap } = pinDepth1Sides(nodes, rootNodeId);
+  const target = pinnedNodes.find((n) => n.nodeId === selectedNodeId);
   if (!target) return null;
 
   const parentId = target.parentId || rootNodeId;
-  const siblings = getChildren(nodes, parentId);
-  const idx = siblings.findIndex((s) => s.nodeId === selectedNodeId);
+  const allSiblings = getChildren(pinnedNodes, parentId);
+  const candidateSiblings =
+    parentId === rootNodeId
+      ? allSiblings.filter((s) => sideMap.get(s.nodeId) === sideMap.get(selectedNodeId))
+      : allSiblings;
+  const idx = candidateSiblings.findIndex((s) => s.nodeId === selectedNodeId);
 
   let nextSelectedId = parentId;
-  if (siblings.length > 1) {
+  if (candidateSiblings.length > 1) {
     if (idx > 0) {
-      nextSelectedId = siblings[idx - 1].nodeId;
-    } else if (idx === 0 && siblings.length > 1) {
-      nextSelectedId = siblings[1].nodeId;
+      nextSelectedId = candidateSiblings[idx - 1].nodeId;
+    } else if (idx === 0 && candidateSiblings.length > 1) {
+      nextSelectedId = candidateSiblings[1].nodeId;
     }
   }
 
-  const descendants = getDescendantIds(nodes, selectedNodeId);
+  const descendants = getDescendantIds(pinnedNodes, selectedNodeId);
   const toRemove = new Set<string>([selectedNodeId, ...descendants]);
-  const remaining = nodes.filter((n) => !toRemove.has(n.nodeId));
+  const remaining = pinnedNodes.filter((n) => !toRemove.has(n.nodeId));
   const remainingSiblings = getChildren(remaining, parentId).map((s) => s.nodeId);
 
   return {
@@ -202,8 +276,9 @@ export function moveNode(
     return null;
   }
 
-  const dragged = nodes.find((n) => n.nodeId === draggedNodeId);
-  const target = nodes.find((n) => n.nodeId === dropTarget.targetNodeId);
+  const { nodes: pinnedNodes, sideMap } = pinDepth1Sides(nodes, rootNodeId);
+  const dragged = pinnedNodes.find((n) => n.nodeId === draggedNodeId);
+  const target = pinnedNodes.find((n) => n.nodeId === dropTarget.targetNodeId);
   if (!dragged || !target) return null;
 
   const effectiveZone = target.nodeId === rootNodeId ? 'CHILD' : dropTarget.zone;
@@ -215,23 +290,40 @@ export function moveNode(
   let newColorIndex = dragged.colorIndex;
   if (newParentId === rootNodeId) {
     if (oldParentId !== rootNodeId) {
-      newColorIndex = pickLeastUsedColorIndex(nodes, rootNodeId, draggedNodeId);
+      newColorIndex = pickLeastUsedColorIndex(pinnedNodes, rootNodeId, draggedNodeId);
     }
   } else {
-    const newParent = nodes.find((n) => n.nodeId === newParentId);
+    const newParent = pinnedNodes.find((n) => n.nodeId === newParentId);
     if (newParent) {
       newColorIndex = newParent.colorIndex;
     }
   }
 
-  const subtreeIds = new Set<string>([draggedNodeId, ...getDescendantIds(nodes, draggedNodeId)]);
+  // Determine stable side when moving to depth-1 under root
+  let newSide: 'LEFT' | 'RIGHT' | undefined;
+  if (newParentId === rootNodeId) {
+    if (effectiveZone !== 'CHILD') {
+      newSide = sideMap.get(target.nodeId) ?? 'RIGHT';
+    } else if (sideMap.has(draggedNodeId)) {
+      newSide = sideMap.get(draggedNodeId);
+    } else {
+      newSide = pickBalancedNewSide(sideMap);
+    }
+  }
 
-  let updated = nodes.map((n) => {
+  const subtreeIds = new Set<string>([
+    draggedNodeId,
+    ...getDescendantIds(pinnedNodes, draggedNodeId),
+  ]);
+
+  let updated = pinnedNodes.map((n) => {
     if (n.nodeId === draggedNodeId) {
+      const { side: _prevSide, ...base } = n;
       return {
-        ...n,
+        ...base,
         parentId: newParentId,
         colorIndex: newColorIndex,
+        ...(newSide ? { side: newSide } : {}),
       };
     }
     if (subtreeIds.has(n.nodeId)) {
