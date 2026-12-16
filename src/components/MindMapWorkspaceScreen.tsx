@@ -26,6 +26,7 @@ import {
   moveNode,
   updateNodeText,
 } from '../utils/mindMapTree';
+import { computeMindMapLayout } from '../utils/mindMapLayout';
 import { useVisualViewportKeyboard } from '../hooks/useVisualViewportKeyboard';
 import type { ThemeMode } from '../hooks/useTheme';
 import { MindMapCanvas, type MindMapCanvasHandle } from './MindMapCanvas';
@@ -336,6 +337,70 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
     ]
   );
 
+  // Commit active edit and immediately create a child node (for Tab key while editing)
+  const handleCommitAndAddChild = useCallback(
+    (finalText?: string) => {
+      const parentId = editingNodeId ?? selectedNodeId;
+      let finalizedNodes =
+        editingNodeId && finalText !== undefined
+          ? updateNodeText(localNodes, editingNodeId, finalText)
+          : localNodes;
+
+      if (editingNodeId) {
+        const editedNode = finalizedNodes.find((n) => n.nodeId === editingNodeId);
+        if (editedNode && editedNode.text.trim().length === 0) {
+          const fallback =
+            editingNodeId === activeMap.rootNodeId ? DEFAULT_ROOT_TEXT : DEFAULT_CHILD_TEXT;
+          finalizedNodes = updateNodeText(finalizedNodes, editingNodeId, fallback);
+        }
+      }
+
+      const pre = preEditSnapshotRef.current;
+      preEditSnapshotRef.current = null;
+      if (pre && JSON.stringify(pre.nodes) !== JSON.stringify(finalizedNodes)) {
+        pushUndo(pre);
+      }
+
+      if (finalizedNodes.length >= MAX_NODES) {
+        setEditingNodeId(null);
+        setLocalNodes(finalizedNodes);
+        schedulePersist(finalizedNodes, localLayoutMode, true);
+        showSnackbar(`ノード数は最大 ${MAX_NODES} 個までです`);
+        return;
+      }
+
+      pushUndo({
+        nodes: finalizedNodes,
+        layoutMode: localLayoutMode,
+        selectedNodeId: parentId,
+      });
+
+      const res = addChildNode(finalizedNodes, activeMap.rootNodeId, parentId);
+      if (!res) {
+        setEditingNodeId(null);
+        setLocalNodes(finalizedNodes);
+        schedulePersist(finalizedNodes, localLayoutMode, true);
+        return;
+      }
+
+      setHasEditedInSession(true);
+      setLocalNodes(res.nodes);
+      setSelectedNodeId(res.newNodeId);
+      setEditingNodeId(res.newNodeId);
+      schedulePersist(res.nodes, localLayoutMode, true);
+    },
+    [
+      activeMap.rootNodeId,
+      editingNodeId,
+      localLayoutMode,
+      localNodes,
+      pushUndo,
+      schedulePersist,
+      selectedNodeId,
+      showSnackbar,
+    ]
+  );
+
   // 3 Core Actions (NodeActionDock)
   const handleAddSibling = useCallback(() => {
     if (selectedNodeId === activeMap.rootNodeId) return;
@@ -504,26 +569,150 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
     showSnackbar('操作を元に戻しました');
   }, [schedulePersist, showSnackbar, undoStack]);
 
+  // Arrow-key navigation between nodes using visual layout coordinates (supports RIGHT and BALANCED modes)
+  const handleArrowNavigate = useCallback(
+    (direction: 'UP' | 'DOWN' | 'LEFT' | 'RIGHT') => {
+      const layout = computeMindMapLayout(localNodes, activeMap.rootNodeId, localLayoutMode);
+      const cur = layout.nodeMap.get(selectedNodeId);
+      if (!cur) return;
+
+      const curCenterY = cur.y + cur.height / 2;
+      const pickClosestByY = (candidates: typeof layout.nodes) => {
+        if (candidates.length === 0) return null;
+        return candidates.reduce((best, item) => {
+          const bestDist = Math.abs(best.y + best.height / 2 - curCenterY);
+          const itemDist = Math.abs(item.y + item.height / 2 - curCenterY);
+          return itemDist < bestDist ? item : best;
+        });
+      };
+
+      const childrenOfCur = layout.nodes.filter((n) => n.node.parentId === cur.node.nodeId);
+      let nextNode: (typeof layout.nodes)[number] | null = null;
+
+      if (direction === 'RIGHT') {
+        if (cur.depth === 0) {
+          nextNode = pickClosestByY(childrenOfCur.filter((c) => c.side === 'RIGHT'));
+        } else if (cur.side === 'RIGHT') {
+          nextNode = pickClosestByY(childrenOfCur);
+        } else {
+          // LEFT side in BALANCED mode: right moves inward to parent
+          nextNode = layout.nodeMap.get(cur.node.parentId) ?? null;
+        }
+      } else if (direction === 'LEFT') {
+        if (cur.depth === 0) {
+          nextNode = pickClosestByY(childrenOfCur.filter((c) => c.side === 'LEFT'));
+        } else if (cur.side === 'LEFT') {
+          nextNode = pickClosestByY(childrenOfCur);
+        } else {
+          // RIGHT side: left moves inward to parent
+          nextNode = layout.nodeMap.get(cur.node.parentId) ?? null;
+        }
+      } else {
+        // UP / DOWN: navigate siblings first, then nearest node on the same side & depth
+        if (cur.depth > 0) {
+          const siblings = layout.nodes
+            .filter(
+              (n) =>
+                n.node.parentId === cur.node.parentId &&
+                n.side === cur.side
+            )
+            .sort((a, b) => a.y - b.y);
+          const idx = siblings.findIndex((n) => n.node.nodeId === cur.node.nodeId);
+
+          if (direction === 'UP' && idx > 0) {
+            nextNode = siblings[idx - 1];
+          } else if (direction === 'DOWN' && idx >= 0 && idx < siblings.length - 1) {
+            nextNode = siblings[idx + 1];
+          } else {
+            // Walk smoothly to nearest node on the same side & depth across adjacent branches
+            const sameColumn = layout.nodes
+              .filter(
+                (n) =>
+                  n.side === cur.side &&
+                  n.depth === cur.depth &&
+                  n.node.nodeId !== cur.node.nodeId &&
+                  (direction === 'UP'
+                    ? n.y + n.height / 2 < curCenterY - 1
+                    : n.y + n.height / 2 > curCenterY + 1)
+              )
+              .sort((a, b) =>
+                direction === 'UP'
+                  ? b.y + b.height / 2 - (a.y + a.height / 2)
+                  : a.y + a.height / 2 - (b.y + b.height / 2)
+              );
+            nextNode = sameColumn[0] ?? null;
+          }
+        }
+      }
+
+      if (nextNode) {
+        setSelectedNodeId(nextNode.node.nodeId);
+        requestAnimationFrame(() => {
+          canvasRef.current?.ensureNodeVisible(nextNode.node.nodeId);
+        });
+      }
+    },
+    [activeMap.rootNodeId, localLayoutMode, localNodes, selectedNodeId]
+  );
+
   // Helpful keyboard shortcuts for desktop PWA users
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (mapListOpen || exportOpen) return;
 
+      const targetEl = e.target as HTMLElement | null;
+      const isFormControl =
+        targetEl &&
+        (targetEl.tagName === 'INPUT' ||
+          targetEl.tagName === 'TEXTAREA' ||
+          targetEl.tagName === 'SELECT' ||
+          targetEl.isContentEditable);
+
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
-        if (!editingNodeId) {
+        if (!editingNodeId && !isFormControl) {
           e.preventDefault();
           handleUndo();
         }
         return;
       }
 
-      if (editingNodeId) return;
+      if (editingNodeId || isFormControl) return;
 
-      if (e.key === 'Tab') {
+      // Clear focus from toolbar buttons when driving the canvas via keyboard
+      const activeEl = document.activeElement as HTMLElement | null;
+      const blurToolbarFocus = () => {
+        if (activeEl && activeEl.tagName === 'BUTTON') {
+          activeEl.blur();
+        }
+      };
+
+      if (e.key === 'ArrowUp') {
         e.preventDefault();
+        blurToolbarFocus();
+        handleArrowNavigate('UP');
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        blurToolbarFocus();
+        handleArrowNavigate('DOWN');
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        blurToolbarFocus();
+        handleArrowNavigate('LEFT');
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        blurToolbarFocus();
+        handleArrowNavigate('RIGHT');
+      } else if (e.key === 'Tab') {
+        e.preventDefault();
+        blurToolbarFocus();
         handleAddChild();
+      } else if (e.key === 'F2' || e.key === ' ') {
+        e.preventDefault();
+        blurToolbarFocus();
+        handleStartEditing(selectedNodeId);
       } else if (e.key === 'Enter') {
         e.preventDefault();
+        blurToolbarFocus();
         if (selectedNodeId === activeMap.rootNodeId) {
           handleStartEditing(selectedNodeId);
         } else {
@@ -532,6 +721,7 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
         if (selectedNodeId !== activeMap.rootNodeId) {
           e.preventDefault();
+          blurToolbarFocus();
           handleDeleteSelected();
         }
       }
@@ -545,6 +735,7 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
     exportOpen,
     handleAddChild,
     handleAddSibling,
+    handleArrowNavigate,
     handleDeleteSelected,
     handleStartEditing,
     handleUndo,
@@ -574,6 +765,7 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
         onStartEditing={handleStartEditing}
         onChangeNodeText={handleChangeNodeText}
         onCommitEditing={handleCommitEditing}
+        onCommitAndAddChild={handleCommitAndAddChild}
         onMoveNode={handleMoveNode}
       />
 

@@ -27,6 +27,7 @@ import {
   type OneDriveAccount,
 } from './services/oneDriveAuth';
 import {
+  clearOneDriveCache,
   createMapInOneDrive,
   deleteMapFromOneDrive,
   readMapsFromOneDrive,
@@ -88,6 +89,19 @@ function MindLeafApp() {
   mapsRef.current = maps;
   const activeMapIdRef = useRef<string | null>(activeMapId);
   activeMapIdRef.current = activeMapId;
+  const savingRef = useRef<boolean>(false);
+  savingRef.current = saving;
+  const lastLocalWriteAtRef = useRef<number>(0);
+  const autoSyncInFlightRef = useRef<boolean>(false);
+  const lastAutoSyncAtRef = useRef<number>(0);
+
+  const computeMapsSignature = (list: MindMapDocument[]): string =>
+    list
+      .map(
+        (m) =>
+          `${m.id}|${m.fileName ?? ''}|${m.updatedAt?.getTime() ?? 0}|${m.nodeCount}|${m.title}`
+      )
+      .join('||');
 
   const activateDirectory = useCallback(
     async (handle: FSDirectoryHandle) => {
@@ -237,11 +251,13 @@ function MindLeafApp() {
 
   const handleReloadOneDrive = useCallback(async () => {
     if (!oneDriveAccountRef.current) return;
+    clearOneDriveCache();
     await loadOneDriveWorkspace(false);
   }, [loadOneDriveWorkspace]);
 
   const handleDisconnectOneDrive = useCallback(async () => {
     disconnectOneDrive();
+    clearOneDriveCache();
     setOneDriveAccount(null);
     const localMaps = loadLocalMaps();
     setMaps(localMaps);
@@ -249,6 +265,73 @@ function MindLeafApp() {
       setActiveMapId(localMaps[0].id);
     }
   }, []);
+
+  // Automatic background sync for OneDrive and PC local folder (periodic + on tab focus/visibility/online)
+  const runSilentBackgroundSync = useCallback(async (force = false) => {
+    if (autoSyncInFlightRef.current || savingRef.current) return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine && oneDriveAccountRef.current) return;
+
+    const now = Date.now();
+    // Avoid racing with recent local writes
+    if (now - lastLocalWriteAtRef.current < 3000) return;
+    // Throttle frequent focus/visibility bursts
+    if (!force && now - lastAutoSyncAtRef.current < 3500) return;
+
+    autoSyncInFlightRef.current = true;
+    lastAutoSyncAtRef.current = now;
+    try {
+      if (oneDriveAccountRef.current) {
+        const cloudMaps = await readMapsFromOneDrive();
+        if (!oneDriveAccountRef.current || savingRef.current) return;
+        if (Date.now() - lastLocalWriteAtRef.current < 3000) return;
+        if (cloudMaps.length === 0) return;
+
+        if (computeMapsSignature(cloudMaps) !== computeMapsSignature(mapsRef.current)) {
+          setMaps(cloudMaps);
+        }
+      } else if (dirHandleRef.current) {
+        const folderMaps = await readMapsFromDirectory(dirHandleRef.current);
+        if (!dirHandleRef.current || savingRef.current) return;
+        if (Date.now() - lastLocalWriteAtRef.current < 3000) return;
+        if (folderMaps.length === 0) return;
+
+        if (computeMapsSignature(folderMaps) !== computeMapsSignature(mapsRef.current)) {
+          setMaps(folderMaps);
+        }
+      }
+    } catch {
+      // Silent background sync: ignore transient network errors
+    } finally {
+      autoSyncInFlightRef.current = false;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!oneDriveAccount && !dirHandle) return;
+
+    const handleTrigger = () => {
+      if (document.visibilityState === 'visible') {
+        void runSilentBackgroundSync(false);
+      }
+    };
+
+    const intervalMs = oneDriveAccount ? 15_000 : 10_000;
+    const timerId = window.setInterval(() => {
+      void runSilentBackgroundSync(false);
+    }, intervalMs);
+
+    document.addEventListener('visibilitychange', handleTrigger);
+    window.addEventListener('focus', handleTrigger);
+    window.addEventListener('online', handleTrigger);
+
+    return () => {
+      window.clearInterval(timerId);
+      document.removeEventListener('visibilitychange', handleTrigger);
+      window.removeEventListener('focus', handleTrigger);
+      window.removeEventListener('online', handleTrigger);
+    };
+  }, [oneDriveAccount, dirHandle, runSilentBackgroundSync]);
 
   // Local Folder Connect / Reconnect / Reload / Disconnect
   const handleConnectFolder = useCallback(async () => {
@@ -294,6 +377,7 @@ function MindLeafApp() {
   }, []);
 
   const handleCreateMap = useCallback(async () => {
+    lastLocalWriteAtRef.current = Date.now();
     setSaving(true);
     try {
       const initialNodes: MindNode[] = [
@@ -343,6 +427,7 @@ function MindLeafApp() {
 
   const handleCreateMapFromNodes = useCallback(
     async (nodes: MindNode[], layoutMode: LayoutMode) => {
+      lastLocalWriteAtRef.current = Date.now();
       setSaving(true);
       try {
         if (oneDriveAccountRef.current) {
@@ -384,6 +469,7 @@ function MindLeafApp() {
 
   const handleDeleteMap = useCallback(
     async (mapId: string) => {
+      lastLocalWriteAtRef.current = Date.now();
       setSaving(true);
       try {
         const target = mapsRef.current.find((m) => m.id === mapId);
@@ -468,6 +554,7 @@ function MindLeafApp() {
       nodes: MindNode[],
       layoutMode: LayoutMode
     ) => {
+      lastLocalWriteAtRef.current = Date.now();
       setSaving(true);
       try {
         const sanitized = sanitizeNodes(nodes, rootNodeId);

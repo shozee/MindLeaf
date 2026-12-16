@@ -16,6 +16,18 @@ const GRAPH_BASE_URL = 'https://graph.microsoft.com/v1.0';
 const ONEDRIVE_LAYOUT_PREF_KEY = 'mindleaf_onedrive_layout_modes_v1';
 const MAX_LIST_PAGES = 10;
 
+interface CachedDriveDoc {
+  lastModified: string;
+  name: string;
+  doc: MindMapDocument;
+}
+
+const driveItemCache = new Map<string, CachedDriveDoc>();
+
+export function clearOneDriveCache(): void {
+  driveItemCache.clear();
+}
+
 interface GraphDriveItem {
   id: string;
   name: string;
@@ -115,7 +127,13 @@ async function downloadDriveItemText(item: GraphDriveItem, accessToken: string):
   return fallbackResp.text();
 }
 
-export async function readMapsFromOneDrive(): Promise<MindMapDocument[]> {
+export async function readMapsFromOneDrive(options?: {
+  forceRefresh?: boolean;
+}): Promise<MindMapDocument[]> {
+  if (options?.forceRefresh) {
+    driveItemCache.clear();
+  }
+
   const accessToken = await getValidOneDriveAccessToken();
   const allItems: GraphDriveItem[] = [];
 
@@ -146,9 +164,35 @@ export async function readMapsFromOneDrive(): Promise<MindMapDocument[]> {
     (item) => Boolean(item.file) && Boolean(item.name) && isSupportedMapFilename(item.name)
   );
 
+  // Prune deleted items from cache
+  const currentIds = new Set(mapFiles.map((item) => item.id));
+  for (const cachedId of Array.from(driveItemCache.keys())) {
+    if (!currentIds.has(cachedId)) {
+      driveItemCache.delete(cachedId);
+    }
+  }
+
   const layoutPrefs = loadLayoutPrefs();
   const docs = await Promise.all(
     mapFiles.map(async (item): Promise<MindMapDocument | null> => {
+      const lastModKey = item.lastModifiedDateTime || '';
+      const cached = driveItemCache.get(item.id);
+      if (
+        cached &&
+        lastModKey &&
+        cached.lastModified === lastModKey &&
+        cached.name === item.name
+      ) {
+        const preferredLayout: LayoutMode =
+          layoutPrefs[item.id] === 'BALANCED' || layoutPrefs[item.name] === 'BALANCED'
+            ? 'BALANCED'
+            : 'RIGHT';
+        return {
+          ...cached.doc,
+          layoutMode: preferredLayout,
+        };
+      }
+
       try {
         const content = await downloadDriveItemText(item, accessToken);
         const format = getFileFormat(item.name);
@@ -168,7 +212,7 @@ export async function readMapsFromOneDrive(): Promise<MindMapDocument[]> {
             ? 'BALANCED'
             : 'RIGHT';
 
-        return {
+        const doc: MindMapDocument = {
           id: makeOneDriveMapId(item.id),
           title,
           rootNodeId: 'root',
@@ -181,6 +225,16 @@ export async function readMapsFromOneDrive(): Promise<MindMapDocument[]> {
           fileFormat: format,
           remoteItemId: item.id,
         };
+
+        if (lastModKey) {
+          driveItemCache.set(item.id, {
+            lastModified: lastModKey,
+            name: item.name,
+            doc,
+          });
+        }
+
+        return doc;
       } catch (err) {
         console.error(`Failed to read OneDrive map ${item.name}:`, err);
         return null;
@@ -256,7 +310,7 @@ export async function createMapInOneDrive(
   const now = item.lastModifiedDateTime ? new Date(item.lastModifiedDateTime) : new Date();
   saveLayoutPref(item.id, layoutMode);
 
-  return {
+  const doc: MindMapDocument = {
     id: makeOneDriveMapId(item.id),
     title,
     rootNodeId: 'root',
@@ -269,6 +323,16 @@ export async function createMapInOneDrive(
     fileFormat: format,
     remoteItemId: item.id,
   };
+
+  if (item.lastModifiedDateTime) {
+    driveItemCache.set(item.id, {
+      lastModified: item.lastModifiedDateTime,
+      name: doc.fileName || fileName,
+      doc,
+    });
+  }
+
+  return doc;
 }
 
 export async function saveMapToOneDrive(
@@ -304,15 +368,36 @@ export async function saveMapToOneDrive(
 
   const item = (await resp.json()) as GraphDriveItem;
   const resolvedId = item.id || remoteItemId || '';
+  const resolvedName = item.name || safeName;
+  const updatedAt = item.lastModifiedDateTime ? new Date(item.lastModifiedDateTime) : new Date();
   if (resolvedId) {
     saveLayoutPref(resolvedId, layoutMode);
+    if (item.lastModifiedDateTime) {
+      driveItemCache.set(resolvedId, {
+        lastModified: item.lastModifiedDateTime,
+        name: resolvedName,
+        doc: {
+          id: makeOneDriveMapId(resolvedId),
+          title,
+          rootNodeId,
+          layoutMode,
+          nodeCount: sanitized.length,
+          nodes: sanitized,
+          createdAt: item.createdDateTime ? new Date(item.createdDateTime) : updatedAt,
+          updatedAt,
+          fileName: resolvedName,
+          fileFormat: format,
+          remoteItemId: resolvedId,
+        },
+      });
+    }
   }
 
   return {
     title,
-    updatedAt: item.lastModifiedDateTime ? new Date(item.lastModifiedDateTime) : new Date(),
+    updatedAt,
     remoteItemId: resolvedId,
-    fileName: item.name || safeName,
+    fileName: resolvedName,
   };
 }
 
@@ -331,4 +416,5 @@ export async function deleteMapFromOneDrive(remoteItemId: string): Promise<void>
   if (!resp.ok && resp.status !== 404) {
     throw new Error(`OneDrive ファイルの削除に失敗しました (${resp.status})`);
   }
+  driveItemCache.delete(remoteItemId);
 }

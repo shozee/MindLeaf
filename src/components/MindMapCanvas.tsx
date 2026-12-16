@@ -27,6 +27,7 @@ import { canDropNode, getDescendantIds } from '../utils/mindMapTree';
 export interface MindMapCanvasHandle {
   fitToScreen: (animate?: boolean) => void;
   focusNodeForEditing: (nodeId: string) => void;
+  ensureNodeVisible: (nodeId: string) => void;
 }
 
 interface MindMapCanvasProps {
@@ -43,6 +44,7 @@ interface MindMapCanvasProps {
   onStartEditing: (nodeId: string) => void;
   onChangeNodeText: (nodeId: string, text: string) => void;
   onCommitEditing: (finalText?: string) => void;
+  onCommitAndAddChild: (finalText?: string) => void;
   onMoveNode: (draggedNodeId: string, dropTarget: DropTarget) => void;
 }
 
@@ -210,6 +212,7 @@ interface InlineNodeEditorProps {
   className: string;
   onChangeText: (nodeId: string, text: string) => void;
   onCommit: (finalText?: string) => void;
+  onCommitAndAddChild: (finalText?: string) => void;
 }
 
 const InlineNodeEditor: React.FC<InlineNodeEditorProps> = ({
@@ -219,6 +222,7 @@ const InlineNodeEditor: React.FC<InlineNodeEditorProps> = ({
   className,
   onChangeText,
   onCommit,
+  onCommitAndAddChild,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const isComposingRef = useRef(false);
@@ -274,6 +278,16 @@ const InlineNodeEditor: React.FC<InlineNodeEditorProps> = ({
           e.keyCode === 229 ||
           e.key === 'Process';
 
+        if (e.key === 'Tab') {
+          if (isImeActive) return;
+          e.preventDefault();
+          if (committedRef.current) return;
+          committedRef.current = true;
+          const el = textareaRef.current;
+          onCommitAndAddChild(el ? el.value : undefined);
+          return;
+        }
+
         if (e.key === 'Enter' && !e.shiftKey) {
           // Guard against Safari/macOS Chrome firing keydown(Enter) right after compositionend
           const justFinishedComposition =
@@ -315,6 +329,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
       onStartEditing,
       onChangeNodeText,
       onCommitEditing,
+      onCommitAndAddChild,
       onMoveNode,
     },
     ref
@@ -464,13 +479,60 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
       [viewportHeight, animateCameraTo]
     );
 
+    const ensureNodeVisible = useCallback(
+      (nodeId: string) => {
+        const el = containerRef.current;
+        const target = computedLayoutRef.current.nodeMap.get(nodeId);
+        if (!el || !target) return;
+        const rect = el.getBoundingClientRect();
+        const cam = cameraRef.current;
+
+        const left = target.x * cam.scale + cam.x;
+        const right = (target.x + target.width) * cam.scale + cam.x;
+        const top = target.y * cam.scale + cam.y;
+        const bottom = (target.y + target.height) * cam.scale + cam.y;
+
+        const padX = 72;
+        const padTop = 96;
+        const padBottom = 104;
+
+        let dx = 0;
+        let dy = 0;
+
+        if (left < padX) {
+          dx = padX - left;
+        } else if (right > rect.width - padX) {
+          dx = rect.width - padX - right;
+        }
+
+        if (top < padTop) {
+          dy = padTop - top;
+        } else if (bottom > rect.height - padBottom) {
+          dy = rect.height - padBottom - bottom;
+        }
+
+        if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
+          animateCameraTo(
+            {
+              x: cam.x + dx,
+              y: cam.y + dy,
+              scale: cam.scale,
+            },
+            true
+          );
+        }
+      },
+      [animateCameraTo]
+    );
+
     useImperativeHandle(
       ref,
       () => ({
         fitToScreen,
         focusNodeForEditing,
+        ensureNodeVisible,
       }),
-      [fitToScreen, focusNodeForEditing]
+      [fitToScreen, focusNodeForEditing, ensureNodeVisible]
     );
 
     // Fit screen automatically on initial map load or map switch
@@ -646,6 +708,12 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
     const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
       // Ignore if clicking directly on the active textarea
       if ((e.target as HTMLElement).tagName === 'TEXTAREA') return;
+
+      // Clear lingering focus on toolbar buttons so PC keyboard shortcuts stay clean
+      const active = document.activeElement as HTMLElement | null;
+      if (active && active.tagName === 'BUTTON') {
+        active.blur();
+      }
 
       if (cameraAnimRef.current !== null) {
         cancelAnimationFrame(cameraAnimRef.current);
@@ -1041,6 +1109,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
                       className="h-full w-full resize-none overflow-hidden bg-transparent text-center text-[16px] font-bold leading-[24px] text-white dark:text-[#0B261E] outline-none placeholder:text-white/60 dark:placeholder:text-[#0B261E]/60"
                       onChangeText={onChangeNodeText}
                       onCommit={onCommitEditing}
+                      onCommitAndAddChild={onCommitAndAddChild}
                     />
                   ) : (
                     <div className="w-full break-words text-center text-[16px] font-bold leading-[24px] whitespace-pre-wrap">
@@ -1082,6 +1151,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
                     className={`h-full w-full resize-none overflow-hidden bg-transparent outline-none ${fontSize} text-[#17211D] dark:text-[#E6EEE9]`}
                     onChangeText={onChangeNodeText}
                     onCommit={onCommitEditing}
+                    onCommitAndAddChild={onCommitAndAddChild}
                   />
                 ) : (
                   <div className={`w-full break-words whitespace-pre-wrap ${fontSize}`}>
