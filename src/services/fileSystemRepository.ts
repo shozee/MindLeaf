@@ -9,7 +9,11 @@ import { exportMindMapToMarkdown, toSafeMarkdownFilename } from '../utils/markdo
 import { parseMarkdownToMindMap } from '../utils/markdownImport';
 import { exportMindMapToOpml, toSafeOpmlFilename } from '../utils/opmlExport';
 import { isLikelyOpml, parseOpmlToMindMap } from '../utils/opmlImport';
-import { deriveTitleFromNodes, sanitizeNodes } from './localStorageRepository';
+import {
+  deriveTitleFromNodes,
+  normalizeMapFileName,
+  sanitizeNodes,
+} from './localStorageRepository';
 
 // Minimal TypeScript types for File System Access API (Chromium desktop browsers)
 export interface FSFileWritable {
@@ -329,6 +333,55 @@ export async function saveMapToDirectory(
 
   saveLayoutPref(fileName, layoutMode);
   return { title, updatedAt: new Date() };
+}
+
+export async function renameMapInDirectory(
+  dirHandle: FSDirectoryHandle,
+  oldFileName: string,
+  newNameInput: string,
+  format: LocalFileFormat,
+  rootNodeId: string,
+  nodes: MindNode[],
+  layoutMode: LayoutMode,
+  existingFileNames: string[] = []
+): Promise<{ id: string; fileName: string; updatedAt: Date }> {
+  const targetFileName = normalizeMapFileName(newNameInput, format);
+  if (targetFileName === oldFileName) {
+    return { id: makeFileMapId(oldFileName), fileName: oldFileName, updatedAt: new Date() };
+  }
+
+  const collisionInList = existingFileNames.some(
+    (name) =>
+      name.toLowerCase() === targetFileName.toLowerCase() &&
+      name.toLowerCase() !== oldFileName.toLowerCase()
+  );
+  if (collisionInList || (await fileExists(dirHandle, targetFileName))) {
+    throw new Error(`「${targetFileName}」はすでに存在します`);
+  }
+
+  const sanitized = sanitizeNodes(nodes, rootNodeId);
+  const title = deriveTitleFromNodes(sanitized, rootNodeId);
+  const content = serializeMap(sanitized, rootNodeId, title, format);
+
+  const newHandle = await dirHandle.getFileHandle(targetFileName, { create: true });
+  const writable = await newHandle.createWritable();
+  await writable.write(content);
+  await writable.close();
+
+  try {
+    await dirHandle.removeEntry(oldFileName);
+  } catch (err) {
+    // Roll back new file if removing the original failed
+    await dirHandle.removeEntry(targetFileName).catch(() => {});
+    throw err;
+  }
+
+  saveLayoutPref(targetFileName, layoutMode);
+  return {
+    id: makeFileMapId(targetFileName),
+    fileName: targetFileName,
+    updatedAt: new Date(),
+  };
 }
 
 export async function deleteMapFromDirectory(

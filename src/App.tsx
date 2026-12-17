@@ -4,6 +4,7 @@ import {
   createLocalMapWithNodes,
   deriveTitleFromNodes,
   loadLocalMaps,
+  normalizeMapFileName,
   sanitizeNodes,
   saveLocalMaps,
 } from './services/localStorageRepository';
@@ -15,6 +16,7 @@ import {
   loadSavedDirectoryHandle,
   pickWorkspaceDirectory,
   readMapsFromDirectory,
+  renameMapInDirectory,
   saveMapToDirectory,
   verifyDirectoryPermission,
   type FSDirectoryHandle,
@@ -33,6 +35,7 @@ import {
   createMapInOneDrive,
   deleteMapFromOneDrive,
   readMapsFromOneDrive,
+  renameMapInOneDrive,
   saveMapToOneDrive,
 } from './services/oneDriveRepository';
 import {
@@ -587,6 +590,99 @@ function MindLeafApp() {
     [activeMapId, defaultFileFormat]
   );
 
+  const handleRenameMap = useCallback(
+    async (mapId: string, newNameInput: string): Promise<string> => {
+      const target = mapsRef.current.find((m) => m.id === mapId);
+      if (!target) {
+        throw new Error('対象のマップが見つかりません');
+      }
+
+      const format = target.fileFormat ?? defaultFileFormat;
+      const existingNames = mapsRef.current
+        .map((m) => m.fileName)
+        .filter((n): n is string => Boolean(n));
+
+      lastLocalWriteAtRef.current = Date.now();
+      setSaving(true);
+      try {
+        if (oneDriveAccountRef.current && target.remoteItemId) {
+          const renamed = await renameMapInOneDrive(
+            target.remoteItemId,
+            target.fileName ?? `${target.title}.${format}`,
+            newNameInput,
+            format,
+            existingNames
+          );
+          setMaps((prev) =>
+            prev.map((m) =>
+              m.id === mapId
+                ? { ...m, fileName: renamed.fileName, updatedAt: renamed.updatedAt }
+                : m
+            )
+          );
+          return renamed.fileName;
+        } else if (dirHandleRef.current && target.fileName) {
+          const renamed = await renameMapInDirectory(
+            dirHandleRef.current,
+            target.fileName,
+            newNameInput,
+            format,
+            target.rootNodeId,
+            target.nodes,
+            target.layoutMode,
+            existingNames
+          );
+          setMaps((prev) =>
+            prev.map((m) =>
+              m.id === mapId
+                ? {
+                    ...m,
+                    id: renamed.id,
+                    fileName: renamed.fileName,
+                    updatedAt: renamed.updatedAt,
+                  }
+                : m
+            )
+          );
+          if (activeMapIdRef.current === mapId) {
+            setActiveMapId(renamed.id);
+            try {
+              localStorage.setItem(LAST_MAP_STORAGE_KEY, renamed.id);
+            } catch {
+              // ignore
+            }
+          }
+          return renamed.fileName;
+        } else {
+          const nextFileName = normalizeMapFileName(newNameInput, format);
+          const collision = mapsRef.current.some(
+            (m) =>
+              m.id !== mapId &&
+              m.fileName &&
+              m.fileName.toLowerCase() === nextFileName.toLowerCase()
+          );
+          if (collision) {
+            throw new Error(`「${nextFileName}」はすでに存在します`);
+          }
+          const now = new Date();
+          setMaps((prev) => {
+            const next = prev.map((m) =>
+              m.id === mapId
+                ? { ...m, fileName: nextFileName, fileFormat: format, updatedAt: now }
+                : m
+            );
+            saveLocalMaps(next);
+            return next;
+          });
+          return nextFileName;
+        }
+      } finally {
+        setSaving(false);
+      }
+    },
+    [defaultFileFormat]
+  );
+
   const handlePersistMap = useCallback(
     async (
       mapId: string,
@@ -710,6 +806,7 @@ function MindLeafApp() {
         onSelectMap={handleSelectMap}
         onCreateMap={handleCreateMap}
         onCreateMapFromNodes={handleCreateMapFromNodes}
+        onRenameMap={handleRenameMap}
         onDeleteMap={handleDeleteMap}
         onToggleTheme={toggleTheme}
       />

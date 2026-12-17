@@ -5,6 +5,7 @@ import {
   MAX_NODES,
   MAX_TITLE_LENGTH,
   type LayoutMode,
+  type LocalFileFormat,
   type MindMapDocument,
   type MindNode,
 } from '../types/mindmap';
@@ -66,6 +67,25 @@ export function deriveTitleFromNodes(nodes: MindNode[], rootNodeId = 'root'): st
   const raw = (root?.text ?? '').replace(/\s+/g, ' ').trim();
   const safe = raw.length > 0 ? raw : DEFAULT_ROOT_TEXT;
   return safe.slice(0, MAX_TITLE_LENGTH);
+}
+
+export function stripMapFileExtension(name: string): string {
+  return name.trim().replace(/\.(opml|md|markdown)$/i, '');
+}
+
+export function normalizeMapFileName(rawInput: string, format: LocalFileFormat): string {
+  const ext = format === 'opml' ? '.opml' : '.md';
+  const stem = stripMapFileExtension(rawInput)
+    .replace(/[/\\:*?"<>|\u0000-\u001f]/g, '_')
+    .replace(/\.\.+/g, '_')
+    .replace(/^[.\s]+|[.\s]+$/g, '')
+    .slice(0, 100)
+    .trim();
+
+  if (!stem) {
+    throw new Error('ファイル名を入力してください');
+  }
+  return `${stem}${ext}`;
 }
 
 function parseDate(value: unknown): Date | null {
@@ -147,6 +167,13 @@ export function loadLocalMaps(): MindMapDocument[] {
           ? item.title.slice(0, MAX_TITLE_LENGTH)
           : deriveTitleFromNodes(nodes, rootNodeId);
 
+      const fileName =
+        typeof item.fileName === 'string' && item.fileName.trim().length > 0
+          ? item.fileName.trim()
+          : undefined;
+      const fileFormat: LocalFileFormat | undefined =
+        item.fileFormat === 'opml' || item.fileFormat === 'md' ? item.fileFormat : undefined;
+
       return {
         id: typeof item.id === 'string' && item.id ? item.id : makeMapId(),
         title,
@@ -156,6 +183,8 @@ export function loadLocalMaps(): MindMapDocument[] {
         nodes,
         createdAt: parseDate(item.createdAt),
         updatedAt: parseDate(item.updatedAt),
+        ...(fileName ? { fileName } : {}),
+        ...(fileFormat ? { fileFormat } : {}),
       };
     });
 
@@ -182,6 +211,8 @@ export function saveLocalMaps(maps: MindMapDocument[]): void {
       nodes: m.nodes,
       createdAt: m.createdAt ? m.createdAt.toISOString() : null,
       updatedAt: m.updatedAt ? m.updatedAt.toISOString() : null,
+      ...(m.fileName ? { fileName: m.fileName } : {}),
+      ...(m.fileFormat ? { fileFormat: m.fileFormat } : {}),
     }));
     localStorage.setItem(STORAGE_KEY, JSON.stringify(serializable));
   } catch {

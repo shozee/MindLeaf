@@ -9,7 +9,11 @@ import { exportMindMapToMarkdown, toSafeMarkdownFilename } from '../utils/markdo
 import { parseMarkdownToMindMap } from '../utils/markdownImport';
 import { exportMindMapToOpml, toSafeOpmlFilename } from '../utils/opmlExport';
 import { isLikelyOpml, parseOpmlToMindMap } from '../utils/opmlImport';
-import { deriveTitleFromNodes, sanitizeNodes } from './localStorageRepository';
+import {
+  deriveTitleFromNodes,
+  normalizeMapFileName,
+  sanitizeNodes,
+} from './localStorageRepository';
 import { getValidOneDriveAccessToken } from './oneDriveAuth';
 
 const GRAPH_BASE_URL = 'https://graph.microsoft.com/v1.0';
@@ -395,6 +399,67 @@ export async function saveMapToOneDrive(
     remoteItemId: resolvedId,
     fileName: resolvedName,
   };
+}
+
+export async function renameMapInOneDrive(
+  remoteItemId: string,
+  currentFileName: string,
+  newNameInput: string,
+  format: LocalFileFormat,
+  existingFileNames: string[] = []
+): Promise<{ fileName: string; updatedAt: Date }> {
+  const targetFileName = sanitizeOneDriveFileName(normalizeMapFileName(newNameInput, format));
+  if (targetFileName === currentFileName) {
+    return { fileName: currentFileName, updatedAt: new Date() };
+  }
+
+  const collision = existingFileNames.some(
+    (name) =>
+      name.toLowerCase() === targetFileName.toLowerCase() &&
+      name.toLowerCase() !== currentFileName.toLowerCase()
+  );
+  if (collision) {
+    throw new Error(`「${targetFileName}」はすでに存在します`);
+  }
+
+  const accessToken = await getValidOneDriveAccessToken();
+  const resp = await fetch(
+    `${GRAPH_BASE_URL}/me/drive/items/${encodeURIComponent(remoteItemId)}`,
+    {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ name: targetFileName }),
+    }
+  );
+
+  if (resp.status === 409) {
+    throw new Error(`「${targetFileName}」はすでに存在します`);
+  }
+  if (!resp.ok) {
+    throw new Error(`OneDrive のファイル名変更に失敗しました (${resp.status})`);
+  }
+
+  const item = (await resp.json()) as GraphDriveItem;
+  const resolvedName = item.name || targetFileName;
+  const updatedAt = item.lastModifiedDateTime ? new Date(item.lastModifiedDateTime) : new Date();
+
+  const cached = driveItemCache.get(remoteItemId);
+  if (cached) {
+    driveItemCache.set(remoteItemId, {
+      lastModified: item.lastModifiedDateTime || cached.lastModified,
+      name: resolvedName,
+      doc: {
+        ...cached.doc,
+        fileName: resolvedName,
+        updatedAt,
+      },
+    });
+  }
+
+  return { fileName: resolvedName, updatedAt };
 }
 
 export async function deleteMapFromOneDrive(remoteItemId: string): Promise<void> {

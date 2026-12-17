@@ -72,6 +72,7 @@ interface MindMapWorkspaceScreenProps {
   onSelectMap: (mapId: string) => void;
   onCreateMap: () => Promise<void>;
   onCreateMapFromNodes: (nodes: MindNode[], layoutMode: LayoutMode) => Promise<void>;
+  onRenameMap: (mapId: string, newName: string) => Promise<string>;
   onDeleteMap: (mapId: string) => Promise<void>;
   onToggleTheme: () => void;
 }
@@ -108,6 +109,7 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
   onSelectMap,
   onCreateMap,
   onCreateMapFromNodes,
+  onRenameMap,
   onDeleteMap,
   onToggleTheme,
 }) => {
@@ -1219,6 +1221,11 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
           setMarkdownTab('import');
           setExportOpen(true);
         }}
+        onRenameMap={async (id, newName) => {
+          const finalName = await onRenameMap(id, newName);
+          showSnackbar(`ファイル名を「${finalName}」に変更しました`);
+          return finalName;
+        }}
         onDeleteMap={async (id) => {
           await onDeleteMap(id);
           showSnackbar('マップを削除しました');
@@ -1233,6 +1240,7 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
         initialTab={markdownTab}
         incomingShare={incomingShare}
         title={derivedTitle}
+        customFileName={activeMap.fileName}
         nodes={localNodes}
         rootNodeId={activeMap.rootNodeId}
         onClose={() => setExportOpen(false)}

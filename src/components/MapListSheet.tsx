@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Cloud,
@@ -9,6 +9,7 @@ import {
   HardDrive,
   LogIn,
   Moon,
+  Pencil,
   Plus,
   RefreshCw,
   Sun,
@@ -19,6 +20,7 @@ import {
 import type { LocalFileFormat, MindMapDocument } from '../types/mindmap';
 import type { ThemeMode } from '../hooks/useTheme';
 import type { OneDriveAccount } from '../services/oneDriveAuth';
+import { stripMapFileExtension } from '../services/localStorageRepository';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface MapListSheetProps {
@@ -45,6 +47,7 @@ interface MapListSheetProps {
   onSelectMap: (mapId: string) => void;
   onCreateMap: () => void;
   onOpenMarkdownImport: () => void;
+  onRenameMap: (mapId: string, newName: string) => Promise<string>;
   onDeleteMap: (mapId: string) => void;
   onToggleTheme: () => void;
   onNotify: (message: string) => void;
@@ -83,14 +86,58 @@ export const MapListSheet: React.FC<MapListSheetProps> = ({
   onSelectMap,
   onCreateMap,
   onOpenMarkdownImport,
+  onRenameMap,
   onDeleteMap,
   onToggleTheme,
   onNotify,
 }) => {
   const [confirmDeleteMap, setConfirmDeleteMap] = useState<MindMapDocument | null>(null);
+  const [renameTargetMap, setRenameTargetMap] = useState<MindMapDocument | null>(null);
+  const [renameInput, setRenameInput] = useState('');
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState(false);
   const [busySync, setBusySync] = useState(false);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (renameTargetMap) {
+      const raf = requestAnimationFrame(() => {
+        renameInputRef.current?.focus();
+        renameInputRef.current?.select();
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+  }, [renameTargetMap]);
 
   if (!open) return null;
+
+  const openRenameDialog = (map: MindMapDocument) => {
+    const initialStem = map.fileName
+      ? stripMapFileExtension(map.fileName)
+      : stripMapFileExtension(map.title);
+    setRenameTargetMap(map);
+    setRenameInput(initialStem);
+    setRenameError(null);
+  };
+
+  const handleSubmitRename = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!renameTargetMap || renaming) return;
+    if (!renameInput.trim()) {
+      setRenameError('ファイル名を入力してください');
+      return;
+    }
+    setRenaming(true);
+    setRenameError(null);
+    try {
+      await onRenameMap(renameTargetMap.id, renameInput);
+      setRenameTargetMap(null);
+    } catch (err) {
+      setRenameError(err instanceof Error ? err.message : 'ファイル名の変更に失敗しました');
+    } finally {
+      setRenaming(false);
+    }
+  };
 
   const runSyncAction = async (fn: () => Promise<void>) => {
     setBusySync(true);
@@ -482,15 +529,26 @@ export const MapListSheet: React.FC<MapListSheetProps> = ({
                       </div>
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteMap(map)}
-                      aria-label={`${map.title}を削除`}
-                      title="マップを削除"
-                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-[#5A6B63] dark:text-[#94A89E] transition-colors hover:bg-[#FDECEC] hover:text-[#B42318] dark:hover:bg-[#3B1A1A] dark:hover:text-[#F9A8A1]"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openRenameDialog(map)}
+                        aria-label={`${map.title}のファイル名を変更`}
+                        title="ファイル名を変更"
+                        className="flex h-10 w-10 items-center justify-center rounded-xl text-[#5A6B63] dark:text-[#94A89E] transition-colors hover:bg-[#EDF5F1] hover:text-[#1B6B54] dark:hover:bg-[#24322C] dark:hover:text-[#7AD7B6]"
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteMap(map)}
+                        aria-label={`${map.title}を削除`}
+                        title="マップを削除"
+                        className="flex h-10 w-10 items-center justify-center rounded-xl text-[#5A6B63] dark:text-[#94A89E] transition-colors hover:bg-[#FDECEC] hover:text-[#B42318] dark:hover:bg-[#3B1A1A] dark:hover:text-[#F9A8A1]"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
                   </li>
                 );
               })}
@@ -530,6 +588,78 @@ export const MapListSheet: React.FC<MapListSheetProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Rename file dialog */}
+      {renameTargetMap && (
+        <div
+          className="fixed inset-0 z-60 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+          onClick={() => {
+            if (!renaming) setRenameTargetMap(null);
+          }}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-label="ファイル名を変更"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => void handleSubmitRename(e)}
+            className="w-full max-w-sm rounded-2xl border border-[#DCE6DF] dark:border-[#2A3832] bg-white dark:bg-[#19211E] p-6 shadow-2xl"
+          >
+            <h3 className="font-display text-base font-bold text-[#17211D] dark:text-[#E6EEE9]">
+              ファイル名を変更
+            </h3>
+            <p className="mt-1.5 text-xs text-[#5A6B63] dark:text-[#94A89E]">
+              新しいファイル名を入力してください（拡張子は自動で維持されます）。
+            </p>
+            <div className="mt-4 flex items-center gap-1.5">
+              <input
+                ref={renameInputRef}
+                type="text"
+                value={renameInput}
+                disabled={renaming}
+                onChange={(e) => {
+                  setRenameInput(e.target.value);
+                  if (renameError) setRenameError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape' && !renaming) {
+                    e.preventDefault();
+                    setRenameTargetMap(null);
+                  }
+                }}
+                maxLength={100}
+                placeholder="ファイル名"
+                className="min-w-0 flex-1 rounded-xl border border-[#DCE6DF] dark:border-[#2A3832] bg-[#F7FAF8] dark:bg-[#111614] px-3.5 py-2.5 text-sm text-[#17211D] dark:text-[#E6EEE9] outline-none focus:border-[#1B6B54] dark:focus:border-[#7AD7B6]"
+              />
+              <span className="shrink-0 rounded-xl border border-[#DCE6DF] dark:border-[#2A3832] bg-[#F2F6F3] dark:bg-[#141B18] px-2.5 py-2.5 font-mono-code text-xs font-semibold text-[#5A6B63] dark:text-[#94A89E]">
+                .{(renameTargetMap.fileFormat ?? defaultFileFormat) === 'opml' ? 'opml' : 'md'}
+              </span>
+            </div>
+            {renameError && (
+              <p className="mt-2 text-xs font-medium text-[#B42318] dark:text-[#F9A8A1]">
+                {renameError}
+              </p>
+            )}
+            <div className="mt-5 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={renaming}
+                onClick={() => setRenameTargetMap(null)}
+                className="min-h-[42px] rounded-xl border border-[#DCE6DF] dark:border-[#2A3832] px-4 py-2 text-sm font-medium text-[#17211D] dark:text-[#E6EEE9] hover:bg-[#F7FAF8] dark:hover:bg-[#222E29] disabled:opacity-50"
+              >
+                キャンセル
+              </button>
+              <button
+                type="submit"
+                disabled={renaming}
+                className="min-h-[42px] rounded-xl bg-[#1B6B54] dark:bg-[#7AD7B6] px-4 py-2 text-sm font-bold text-white dark:text-[#0B261E] hover:opacity-90 disabled:opacity-50"
+              >
+                {renaming ? '変更中…' : '変更する'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Delete confirmation dialog */}
       {confirmDeleteMap && (

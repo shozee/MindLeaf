@@ -20,6 +20,7 @@ import {
   type UnifiedImportResult,
 } from '../utils/opmlImport';
 import type { IncomingSharePayload } from '../hooks/useIncomingShare';
+import { stripMapFileExtension } from '../services/localStorageRepository';
 
 export type MarkdownSheetTab = 'export' | 'import';
 type ExportFormatOption = 'HEADINGS_AND_BULLETS' | 'BULLETS_ONLY' | 'OPML';
@@ -29,6 +30,7 @@ interface MarkdownExportSheetProps {
   initialTab?: MarkdownSheetTab;
   incomingShare?: IncomingSharePayload | null;
   title: string;
+  customFileName?: string;
   nodes: MindNode[];
   rootNodeId: string;
   onClose: () => void;
@@ -43,6 +45,7 @@ export const MarkdownExportSheet: React.FC<MarkdownExportSheetProps> = ({
   initialTab = 'export',
   incomingShare = null,
   title,
+  customFileName,
   nodes,
   rootNodeId,
   onClose,
@@ -84,10 +87,10 @@ export const MarkdownExportSheet: React.FC<MarkdownExportSheetProps> = ({
 
   const isOpmlExport = exportFormat === 'OPML';
 
-  const filename = useMemo(
-    () => (isOpmlExport ? toSafeOpmlFilename(title) : toSafeMarkdownFilename(title)),
-    [isOpmlExport, title]
-  );
+  const filename = useMemo(() => {
+    const baseName = customFileName ? stripMapFileExtension(customFileName) || title : title;
+    return isOpmlExport ? toSafeOpmlFilename(baseName) : toSafeMarkdownFilename(baseName);
+  }, [customFileName, isOpmlExport, title]);
 
   const exportContent = useMemo(() => {
     if (exportFormat === 'OPML') {
