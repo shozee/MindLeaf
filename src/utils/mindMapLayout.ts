@@ -61,10 +61,16 @@ function measureTextLineWidth(text: string, font: string): number {
   return width;
 }
 
+export function getBranchThicknessAtDepth(depth: number): number {
+  const d = Math.max(0, depth);
+  // Smooth continuous geometric taper across depths:
+  // d=0 (root): 11.2px -> d=1: 6.4px -> d=2: 4.0px -> d=3: 2.75px -> d=4: 2.1px -> 1.6px+
+  return 1.5 + 9.7 * Math.pow(0.505, d);
+}
+
 export function getBranchStrokeWidth(depth: number, isSelected: boolean): number {
-  if (depth <= 1) return isSelected ? 10.5 : 9.0;
-  if (depth === 2) return isSelected ? 7.6 : 6.4;
-  return isSelected ? 6.2 : 5.0;
+  const base = getBranchThicknessAtDepth(depth);
+  return isSelected ? base + 1.0 : base;
 }
 
 function measureNodeBox(text: string, depth: number): { width: number; height: number } {
@@ -99,7 +105,9 @@ function measureNodeBox(text: string, depth: number): { width: number; height: n
   const fontWeight = depth === 1 ? 700 : 500;
   const lineHeight = depth === 1 ? 22 : 20;
   const font = `${fontWeight} ${fontSize}px ${fontFamily}`;
-  const strokeReserve = depth === 1 ? 9 : depth === 2 ? 6.5 : 5;
+  // Reserve vertical space so single-line nodes across all depths share the exact same
+  // centerline (lineY - centerY = +15.5px), ensuring symmetric top/bottom tapering
+  const strokeReserve = depth === 1 ? 10 : depth === 2 ? 9 : 8;
   const maxContentWidth = BRANCH_MAX_WIDTH - BRANCH_PAD_X * 2;
 
   const rawLines = displayText.split('\n');
@@ -122,7 +130,7 @@ function measureNodeBox(text: string, depth: number): { width: number; height: n
     BRANCH_MIN_WIDTH,
     Math.min(BRANCH_MAX_WIDTH, Math.ceil(longestLine + BRANCH_PAD_X * 2 + 8))
   );
-  const height = Math.max(30, totalLines * lineHeight + BRANCH_PAD_TOP + BRANCH_PAD_BOTTOM + strokeReserve);
+  const height = Math.max(36, totalLines * lineHeight + BRANCH_PAD_TOP + BRANCH_PAD_BOTTOM + strokeReserve);
   return { width, height };
 }
 
@@ -182,7 +190,7 @@ function layoutSubtree(
 ): void {
   const x = side === 'RIGHT' ? xStart : xStart - tree.width;
   const y = centerY - tree.height / 2;
-  const strokeOffset = tree.depth === 1 ? 4.5 : tree.depth === 2 ? 3.5 : 3;
+  const strokeOffset = tree.depth === 1 ? 4.5 : tree.depth === 2 ? 3.0 : 2.5;
   const lineY = y + tree.height - strokeOffset;
 
   outNodes.set(tree.node.nodeId, {
@@ -233,12 +241,102 @@ export function buildBranchPath(parent: LayoutNode, child: LayoutNode): string {
   const endLineX = child.anchorOutX;
 
   const dx = endCurveX - startX;
-  const cp1x = startX + dx * 0.48;
-  const cp1y = startY;
-  const cp2x = startX + dx * 0.52;
-  const cp2y = endCurveY;
+  const dir = child.side === 'LEFT' ? -1 : 1;
 
-  return `M ${startX.toFixed(1)} ${startY.toFixed(1)} C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${endCurveX.toFixed(1)} ${endCurveY.toFixed(1)} L ${endLineX.toFixed(1)} ${endCurveY.toFixed(1)}`;
+  // Seamless thickness continuity:
+  // startWidth equals the parent's exact endWidth, and endWidth equals children's exact startWidth
+  const wStart = getBranchThicknessAtDepth(Math.max(0, child.depth - 1));
+  const wEnd = getBranchThicknessAtDepth(child.depth);
+  const wMid = wStart * 0.42 + wEnd * 0.58;
+
+  const rStart = wStart / 2;
+  const rMid = wMid / 2;
+  const rEnd = wEnd / 2;
+
+  const p0x = startX;
+  const p0y = startY;
+  const p1x = startX + dx * 0.48;
+  const p1y = startY;
+  const p2x = startX + dx * 0.52;
+  const p2y = endCurveY;
+  const p3x = endCurveX;
+  const p3y = endCurveY;
+
+  const SAMPLES = 16;
+  const topPoints: Array<[number, number]> = [];
+  const bottomPoints: Array<[number, number]> = [];
+
+  for (let i = 0; i <= SAMPLES; i++) {
+    const t = i / SAMPLES;
+    const mt = 1 - t;
+
+    // Cubic Bezier position B(t)
+    const x =
+      mt * mt * mt * p0x +
+      3 * mt * mt * t * p1x +
+      3 * mt * t * t * p2x +
+      t * t * t * p3x;
+    const y =
+      mt * mt * mt * p0y +
+      3 * mt * mt * t * p1y +
+      3 * mt * t * t * p2y +
+      t * t * t * p3y;
+
+    // Analytical tangent B'(t)
+    const tx =
+      3 * mt * mt * (p1x - p0x) +
+      6 * mt * t * (p2x - p1x) +
+      3 * t * t * (p3x - p2x);
+    const ty =
+      3 * mt * mt * (p1y - p0y) +
+      6 * mt * t * (p2y - p1y) +
+      3 * t * t * (p3y - p2y);
+
+    const len = Math.hypot(tx, ty);
+    let nx = 0;
+    let ny = -1;
+    if (len > 1e-4) {
+      const ux = tx / len;
+      const uy = ty / len;
+      // Consistent upward normal for both RIGHT (dir = 1) and LEFT (dir = -1) branches
+      nx = dir * uy;
+      ny = -dir * ux;
+    }
+
+    // Gentle ease-out taper along curve so slope transitions smoothly into the underline
+    const ease = t * (1.25 - 0.25 * t);
+    const r = rStart + (rMid - rStart) * ease;
+
+    topPoints.push([x + nx * r, y + ny * r]);
+    bottomPoints.push([x - nx * r, y - ny * r]);
+  }
+
+  const fmt = (n: number) => n.toFixed(1);
+  const sweep = dir > 0 ? 1 : 0;
+
+  const parts: string[] = [];
+  parts.push(`M ${fmt(topPoints[0][0])} ${fmt(topPoints[0][1])}`);
+  for (let i = 1; i < topPoints.length; i++) {
+    parts.push(`L ${fmt(topPoints[i][0])} ${fmt(topPoints[i][1])}`);
+  }
+
+  // Tapered horizontal underline under the node text + rounded tip cap
+  parts.push(`L ${fmt(endLineX)} ${fmt(endCurveY - rEnd)}`);
+  parts.push(
+    `A ${fmt(rEnd)} ${fmt(rEnd)} 0 0 ${sweep} ${fmt(endLineX)} ${fmt(endCurveY + rEnd)}`
+  );
+
+  // Return along the bottom edge back to the parent joint
+  for (let i = bottomPoints.length - 1; i >= 0; i--) {
+    parts.push(`L ${fmt(bottomPoints[i][0])} ${fmt(bottomPoints[i][1])}`);
+  }
+
+  // Rounded start cap sits concentrically on the parent's rounded tip for seamless multi-child forks
+  parts.push(
+    `A ${fmt(rStart)} ${fmt(rStart)} 0 0 ${sweep} ${fmt(topPoints[0][0])} ${fmt(topPoints[0][1])} Z`
+  );
+
+  return parts.join(' ');
 }
 
 export interface ComputedLayout {

@@ -21,7 +21,6 @@ import {
 import {
   buildBranchPath,
   computeMindMapLayout,
-  getBranchStrokeWidth,
 } from '../utils/mindMapLayout';
 import { canDropNode, getDescendantIds } from '../utils/mindMapTree';
 
@@ -1315,20 +1314,15 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
             style={{ position: 'absolute', left: 0, top: 0 }}
           >
             {animatedEdges.map((edge) => {
-              const isSelectedBranch = edge.childId === selectedNodeId;
               const isDragged = draggedSubtreeIds.has(edge.childId);
               const color = getBranchColor(edge.colorIndex);
-              const strokeWidth = getBranchStrokeWidth(edge.depth, isSelectedBranch);
 
               return (
                 <path
                   key={edge.id}
                   d={edge.path}
-                  fill="none"
-                  stroke={color}
-                  strokeWidth={strokeWidth}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
+                  fill={color}
+                  stroke="none"
                   opacity={isDragged ? 0.28 : 1}
                 />
               );
@@ -1396,7 +1390,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
 
             // Branch node (depth >= 1): borderless label sitting cleanly right above its organic underline
             const fontSize = ln.depth === 1 ? 'text-[15px] font-bold leading-[22px]' : 'text-[14px] font-medium leading-[20px]';
-            const strokeClearance = ln.depth === 1 ? 10 : ln.depth === 2 ? 8 : 7;
+            const strokeClearance = ln.depth === 1 ? 10 : ln.depth === 2 ? 9 : 8;
 
             return (
               <div
