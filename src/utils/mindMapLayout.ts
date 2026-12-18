@@ -8,7 +8,7 @@ import {
 import { getChildren, resolveDepth1Sides } from './mindMapTree';
 
 export const LEVEL_HORIZONTAL_GAP = 54;
-export const SIBLING_VERTICAL_GAP = 10;
+export const SIBLING_VERTICAL_GAP = 14;
 export const DEPTH1_EXTRA_VERTICAL_GAP = 8;
 
 const ROOT_MIN_WIDTH = 136;
@@ -20,8 +20,54 @@ const ROOT_LINE_HEIGHT = 24;
 const BRANCH_MIN_WIDTH = 64;
 const BRANCH_MAX_WIDTH = 280;
 const BRANCH_PAD_X = 10;
-const BRANCH_PAD_TOP = 3;
-const BRANCH_PAD_BOTTOM = 5;
+
+export interface BranchBoxMetrics {
+  fontSize: number;
+  fontWeight: number;
+  lineHeight: number;
+  labelTopOffset: number;
+  labelBottomClearance: number;
+  strokeOffset: number;
+}
+
+export function getBranchBoxMetrics(depth: number): BranchBoxMetrics {
+  // Single-line nodes across all depths share the exact same centerline offset:
+  //   lineY - centerY = (lineHeight + labelTopOffset + labelBottomClearance) / 2 - strokeOffset = +11.5px
+  // This preserves symmetric top/bottom ribbon tapering on horizontal chains while keeping
+  // each label resting closely (~2.5-3.5px) right above its own branch underline.
+  if (depth <= 1) {
+    // 1-line height = 21 + 2 + 9 = 32; 32 / 2 - 4.5 = +11.5px; lineY - labelBottom = 4.5px (rMid = 4.21px)
+    return {
+      fontSize: 15,
+      fontWeight: 700,
+      lineHeight: 21,
+      labelTopOffset: 2,
+      labelBottomClearance: 9,
+      strokeOffset: 4.5,
+    };
+  }
+  if (depth === 2) {
+    // 1-line height = 19 + 4 + 5 = 28; 28 / 2 - 2.5 = +11.5px; lineY - labelBottom = 2.5px (rMid = 2.50px)
+    return {
+      fontSize: 14,
+      fontWeight: 500,
+      lineHeight: 19,
+      labelTopOffset: 4,
+      labelBottomClearance: 5,
+      strokeOffset: 2.5,
+    };
+  }
+  // depth >= 3:
+  // 1-line height = 19 + 4 + 4 = 27; 27 / 2 - 2.0 = +11.5px; lineY - labelBottom = 2.0px (rMid <= 1.64px)
+  return {
+    fontSize: 14,
+    fontWeight: 500,
+    lineHeight: 19,
+    labelTopOffset: 4,
+    labelBottomClearance: 4,
+    strokeOffset: 2.0,
+  };
+}
 
 let measureCtx: CanvasRenderingContext2D | null = null;
 const widthCache = new Map<string, number>();
@@ -101,13 +147,8 @@ function measureNodeBox(text: string, depth: number): { width: number; height: n
     return { width, height };
   }
 
-  const fontSize = depth === 1 ? 15 : 14;
-  const fontWeight = depth === 1 ? 700 : 500;
-  const lineHeight = depth === 1 ? 22 : 20;
-  const font = `${fontWeight} ${fontSize}px ${fontFamily}`;
-  // Reserve vertical space so single-line nodes across all depths share the exact same
-  // centerline (lineY - centerY = +15.5px), ensuring symmetric top/bottom tapering
-  const strokeReserve = depth === 1 ? 10 : depth === 2 ? 9 : 8;
+  const metrics = getBranchBoxMetrics(depth);
+  const font = `${metrics.fontWeight} ${metrics.fontSize}px ${fontFamily}`;
   const maxContentWidth = BRANCH_MAX_WIDTH - BRANCH_PAD_X * 2;
 
   const rawLines = displayText.split('\n');
@@ -130,7 +171,10 @@ function measureNodeBox(text: string, depth: number): { width: number; height: n
     BRANCH_MIN_WIDTH,
     Math.min(BRANCH_MAX_WIDTH, Math.ceil(longestLine + BRANCH_PAD_X * 2 + 8))
   );
-  const height = Math.max(36, totalLines * lineHeight + BRANCH_PAD_TOP + BRANCH_PAD_BOTTOM + strokeReserve);
+  const height =
+    Math.max(1, totalLines) * metrics.lineHeight +
+    metrics.labelTopOffset +
+    metrics.labelBottomClearance;
   return { width, height };
 }
 
@@ -190,7 +234,7 @@ function layoutSubtree(
 ): void {
   const x = side === 'RIGHT' ? xStart : xStart - tree.width;
   const y = centerY - tree.height / 2;
-  const strokeOffset = tree.depth === 1 ? 4.5 : tree.depth === 2 ? 3.0 : 2.5;
+  const { strokeOffset } = getBranchBoxMetrics(tree.depth);
   const lineY = y + tree.height - strokeOffset;
 
   outNodes.set(tree.node.nodeId, {

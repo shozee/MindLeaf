@@ -21,6 +21,7 @@ import {
 import {
   buildBranchPath,
   computeMindMapLayout,
+  getBranchBoxMetrics,
 } from '../utils/mindMapLayout';
 import { canDropNode, getDescendantIds } from '../utils/mindMapTree';
 
@@ -1388,9 +1389,14 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
               );
             }
 
-            // Branch node (depth >= 1): borderless label sitting cleanly right above its organic underline
-            const fontSize = ln.depth === 1 ? 'text-[15px] font-bold leading-[22px]' : 'text-[14px] font-medium leading-[20px]';
-            const strokeClearance = ln.depth === 1 ? 10 : ln.depth === 2 ? 9 : 8;
+            // Branch node (depth >= 1): borderless label hugging closely right above its organic underline
+            const metrics = getBranchBoxMetrics(ln.depth);
+            const fontSize =
+              ln.depth === 1
+                ? 'text-[15px] font-bold leading-[21px]'
+                : 'text-[14px] font-medium leading-[19px]';
+            const boxTopPad = Math.max(0, metrics.labelTopOffset - 2);
+            const innerTopPad = metrics.labelTopOffset - boxTopPad;
 
             return (
               <div
@@ -1401,39 +1407,47 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
                   left: ln.x,
                   top: ln.y,
                   width: ln.width,
-                  height: Math.max(24, ln.height - strokeClearance),
+                  height: ln.height,
+                  paddingTop: boxTopPad,
+                  paddingBottom: metrics.labelBottomClearance,
                   opacity: isDragged ? 0.3 : 1,
-                  backgroundColor: canvasBg,
-                  borderColor: isSelected || isEditing ? branchColor : 'transparent',
-                  borderWidth: '1.5px',
-                  borderStyle: 'solid',
                 }}
-                className="flex cursor-pointer items-center rounded-[10px] px-2.5 py-0.5 text-[#17211D] dark:text-[#E6EEE9] transition-opacity duration-150"
+                className="cursor-pointer transition-opacity duration-150"
               >
-                {!isEditing && (
-                  <div className={`w-full break-words whitespace-pre-wrap ${fontSize}`}>
-                    {ln.node.text || DEFAULT_CHILD_TEXT}
-                  </div>
-                )}
-                {(isSelected || isEditing) && (
-                  <InlineNodeEditor
-                    key={ln.node.nodeId}
-                    nodeId={ln.node.nodeId}
-                    isEditing={isEditing}
-                    standbyFocusable={standbyFocusable}
-                    initialText={computedLayout.nodeMap.get(ln.node.nodeId)?.node.text ?? ln.node.text}
-                    cursorMode={editCursorMode}
-                    ariaLabel="トピックを編集"
-                    className={`h-full w-full resize-none overflow-hidden bg-transparent outline-none ${fontSize} text-[#17211D] dark:text-[#E6EEE9]`}
-                    onStartOverwriteEditing={onStartOverwriteEditing}
-                    onChangeText={onChangeNodeText}
-                    onCommit={onCommitEditing}
-                    onCommitAndAddChild={onCommitAndAddChild}
-                    onCommitAndAddSibling={onCommitAndAddSibling}
-                    onCommitAndNavigate={onCommitAndNavigate}
-                    onDeleteEmptyNode={onDeleteEmptyNode}
-                  />
-                )}
+                <div
+                  style={{
+                    paddingTop: innerTopPad,
+                    backgroundColor: isSelected || isEditing ? canvasBg : 'transparent',
+                    boxShadow:
+                      isSelected || isEditing ? `inset 0 0 0 1.5px ${branchColor}` : 'none',
+                  }}
+                  className="relative flex h-full w-full items-center rounded-[8px] px-2.5 text-[#17211D] dark:text-[#E6EEE9]"
+                >
+                  {!isEditing && (
+                    <div className={`w-full break-words whitespace-pre-wrap ${fontSize}`}>
+                      {ln.node.text || DEFAULT_CHILD_TEXT}
+                    </div>
+                  )}
+                  {(isSelected || isEditing) && (
+                    <InlineNodeEditor
+                      key={ln.node.nodeId}
+                      nodeId={ln.node.nodeId}
+                      isEditing={isEditing}
+                      standbyFocusable={standbyFocusable}
+                      initialText={computedLayout.nodeMap.get(ln.node.nodeId)?.node.text ?? ln.node.text}
+                      cursorMode={editCursorMode}
+                      ariaLabel="トピックを編集"
+                      className={`h-full w-full resize-none overflow-hidden bg-transparent outline-none ${fontSize} text-[#17211D] dark:text-[#E6EEE9]`}
+                      onStartOverwriteEditing={onStartOverwriteEditing}
+                      onChangeText={onChangeNodeText}
+                      onCommit={onCommitEditing}
+                      onCommitAndAddChild={onCommitAndAddChild}
+                      onCommitAndAddSibling={onCommitAndAddSibling}
+                      onCommitAndNavigate={onCommitAndNavigate}
+                      onDeleteEmptyNode={onDeleteEmptyNode}
+                    />
+                  )}
+                </div>
               </div>
             );
           })}
