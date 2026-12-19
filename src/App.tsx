@@ -48,6 +48,7 @@ import {
 import { useTheme } from './hooks/useTheme';
 import { useIncomingShare } from './hooks/useIncomingShare';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { HomeScreen } from './components/HomeScreen';
 import { MindMapWorkspaceScreen } from './components/MindMapWorkspaceScreen';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
@@ -70,7 +71,9 @@ function MindLeafApp() {
       return null;
     }
   });
+  const [view, setView] = useState<'home' | 'workspace'>('home');
   const [saving, setSaving] = useState(false);
+  const [restoringCloud, setRestoringCloud] = useState(false);
 
   // OneDrive Cloud Sync state (PC & Android)
   const [oneDriveAccount, setOneDriveAccount] = useState<OneDriveAccount | null>(null);
@@ -254,15 +257,22 @@ function MindLeafApp() {
     const tryAutoRestore = async () => {
       if (!active || oneDriveAccountRef.current || dirHandleRef.current) return;
       if (!hasPersistedOneDriveSession()) return;
-      const account = await restoreOneDriveSession();
-      if (!active || !account || oneDriveAccountRef.current || dirHandleRef.current) return;
-      setOneDriveAccount(account);
+      setRestoringCloud(true);
       try {
-        await loadOneDriveWorkspaceRef.current(false);
-      } catch {
-        // Keep local view usable if initial fetch fails (e.g. transient network issue)
+        const account = await restoreOneDriveSession();
+        if (!active || !account || oneDriveAccountRef.current || dirHandleRef.current) return;
+        setOneDriveAccount(account);
+        try {
+          await loadOneDriveWorkspaceRef.current(false);
+        } catch {
+          // Keep local view usable if initial fetch fails (e.g. transient network issue)
+          if (active) {
+            setOneDriveAccount(null);
+          }
+        }
+      } finally {
         if (active) {
-          setOneDriveAccount(null);
+          setRestoringCloud(false);
         }
       }
     };
@@ -778,38 +788,93 @@ function MindLeafApp() {
 
   const activeMap = maps.find((m) => m.id === activeMapId) ?? maps[0];
 
+  const handleOpenMapFromHome = useCallback(
+    (mapId: string) => {
+      handleSelectMap(mapId);
+      setView('workspace');
+    },
+    [handleSelectMap]
+  );
+
+  const handleCreateMapFromHome = useCallback(async () => {
+    await handleCreateMap();
+    setView('workspace');
+  }, [handleCreateMap]);
+
+  const handleCreateMapFromNodesOnHome = useCallback(
+    async (nodes: MindNode[]) => {
+      await handleCreateMapFromNodes(nodes, 'BALANCED');
+      setView('workspace');
+    },
+    [handleCreateMapFromNodes]
+  );
+
   return (
     <>
-      <MindMapWorkspaceScreen
-        maps={maps}
-        activeMap={activeMap}
-        theme={theme}
-        saving={saving}
-        oneDriveConfigured={oneDriveConfigured}
-        oneDriveRedirectUri={oneDriveRedirectUri}
-        oneDriveAccount={oneDriveAccount}
-        fsSupported={fsSupported}
-        connectedFolderName={dirHandle?.name ?? null}
-        rememberedFolderName={rememberedHandle?.name ?? null}
-        defaultFileFormat={defaultFileFormat}
-        incomingShare={incomingShare}
-        onConsumeIncomingShare={clearIncomingShare}
-        onChangeDefaultFileFormat={handleChangeDefaultFileFormat}
-        onConnectOneDrive={handleConnectOneDrive}
-        onReloadOneDrive={handleReloadOneDrive}
-        onDisconnectOneDrive={handleDisconnectOneDrive}
-        onConnectFolder={handleConnectFolder}
-        onReconnectFolder={handleReconnectFolder}
-        onReloadFolder={handleReloadFolder}
-        onDisconnectFolder={handleDisconnectFolder}
-        onPersistMap={handlePersistMap}
-        onSelectMap={handleSelectMap}
-        onCreateMap={handleCreateMap}
-        onCreateMapFromNodes={handleCreateMapFromNodes}
-        onRenameMap={handleRenameMap}
-        onDeleteMap={handleDeleteMap}
-        onToggleTheme={toggleTheme}
-      />
+      {view === 'home' ? (
+        <HomeScreen
+          maps={maps}
+          lastActiveMapId={activeMapId}
+          theme={theme}
+          saving={saving}
+          restoringCloud={restoringCloud}
+          oneDriveConfigured={oneDriveConfigured}
+          oneDriveRedirectUri={oneDriveRedirectUri}
+          oneDriveAccount={oneDriveAccount}
+          fsSupported={fsSupported}
+          connectedFolderName={dirHandle?.name ?? null}
+          rememberedFolderName={rememberedHandle?.name ?? null}
+          defaultFileFormat={defaultFileFormat}
+          incomingShare={incomingShare}
+          onConsumeIncomingShare={clearIncomingShare}
+          onChangeDefaultFileFormat={handleChangeDefaultFileFormat}
+          onConnectOneDrive={handleConnectOneDrive}
+          onReloadOneDrive={handleReloadOneDrive}
+          onDisconnectOneDrive={handleDisconnectOneDrive}
+          onConnectFolder={handleConnectFolder}
+          onReconnectFolder={handleReconnectFolder}
+          onReloadFolder={handleReloadFolder}
+          onDisconnectFolder={handleDisconnectFolder}
+          onOpenMap={handleOpenMapFromHome}
+          onCreateMap={handleCreateMapFromHome}
+          onCreateMapFromNodes={handleCreateMapFromNodesOnHome}
+          onRenameMap={handleRenameMap}
+          onDeleteMap={handleDeleteMap}
+          onToggleTheme={toggleTheme}
+        />
+      ) : (
+        <MindMapWorkspaceScreen
+          maps={maps}
+          activeMap={activeMap}
+          theme={theme}
+          saving={saving}
+          oneDriveConfigured={oneDriveConfigured}
+          oneDriveRedirectUri={oneDriveRedirectUri}
+          oneDriveAccount={oneDriveAccount}
+          fsSupported={fsSupported}
+          connectedFolderName={dirHandle?.name ?? null}
+          rememberedFolderName={rememberedHandle?.name ?? null}
+          defaultFileFormat={defaultFileFormat}
+          incomingShare={incomingShare}
+          onConsumeIncomingShare={clearIncomingShare}
+          onChangeDefaultFileFormat={handleChangeDefaultFileFormat}
+          onConnectOneDrive={handleConnectOneDrive}
+          onReloadOneDrive={handleReloadOneDrive}
+          onDisconnectOneDrive={handleDisconnectOneDrive}
+          onConnectFolder={handleConnectFolder}
+          onReconnectFolder={handleReconnectFolder}
+          onReloadFolder={handleReloadFolder}
+          onDisconnectFolder={handleDisconnectFolder}
+          onPersistMap={handlePersistMap}
+          onSelectMap={handleSelectMap}
+          onCreateMap={handleCreateMap}
+          onCreateMapFromNodes={handleCreateMapFromNodes}
+          onRenameMap={handleRenameMap}
+          onDeleteMap={handleDeleteMap}
+          onGoHome={() => setView('home')}
+          onToggleTheme={toggleTheme}
+        />
+      )}
       <OfflineIndicator />
     </>
   );

@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom';
 import {
   FileText,
-  FolderOpen,
   GitFork,
+  Home,
   Maximize2,
   Network,
   Undo2,
@@ -74,6 +74,7 @@ interface MindMapWorkspaceScreenProps {
   onCreateMapFromNodes: (nodes: MindNode[], layoutMode: LayoutMode) => Promise<void>;
   onRenameMap: (mapId: string, newName: string) => Promise<string>;
   onDeleteMap: (mapId: string) => Promise<void>;
+  onGoHome: () => void;
   onToggleTheme: () => void;
 }
 
@@ -111,6 +112,7 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
   onCreateMapFromNodes,
   onRenameMap,
   onDeleteMap,
+  onGoHome,
   onToggleTheme,
 }) => {
   const canvasRef = useRef<MindMapCanvasHandle | null>(null);
@@ -1020,18 +1022,22 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
       {/* Top Floating Toolbar (compact, single-row, <=15% mobile height) */}
       <header className="safe-top pointer-events-none fixed inset-x-0 top-0 z-30 flex justify-center px-3 pt-3 sm:px-4">
         <div className="pointer-events-auto flex h-[54px] w-full max-w-4xl items-center justify-between gap-2 rounded-2xl border border-[#DCE6DF] dark:border-[#2A3832] bg-white/92 dark:bg-[#19211E]/92 px-2 shadow-[0_6px_24px_rgba(23,33,29,0.08)] dark:shadow-[0_6px_24px_rgba(0,0,0,0.4)] backdrop-blur-md">
-          {/* Left: Map List trigger */}
+          {/* Left: Return to Home screen */}
           <button
             type="button"
             onClick={() => {
-              if (editingNodeId) handleCommitEditing();
-              setMapListOpen(true);
+              if (editingNodeId) {
+                handleCommitEditing();
+              } else if (saveTimerRef.current !== null) {
+                flushPersist(localNodes, localLayoutMode, activeMap.id, activeMap.rootNodeId);
+              }
+              onGoHome();
             }}
-            aria-label="マップ一覧を開く"
-            title="マップ一覧"
+            aria-label="ホーム画面へ戻る"
+            title="ホーム画面"
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#17211D] dark:text-[#E6EEE9] transition-colors hover:bg-[#F2F6F3] dark:hover:bg-[#24312C]"
           >
-            <FolderOpen className="h-5 w-5" />
+            <Home className="h-5 w-5" />
           </button>
 
           {/* Center: Title synced with root + status */}

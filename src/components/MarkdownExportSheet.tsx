@@ -28,6 +28,7 @@ type ExportFormatOption = 'HEADINGS_AND_BULLETS' | 'BULLETS_ONLY' | 'OPML';
 interface MarkdownExportSheetProps {
   open: boolean;
   initialTab?: MarkdownSheetTab;
+  importOnly?: boolean;
   incomingShare?: IncomingSharePayload | null;
   title: string;
   customFileName?: string;
@@ -43,6 +44,7 @@ interface MarkdownExportSheetProps {
 export const MarkdownExportSheet: React.FC<MarkdownExportSheetProps> = ({
   open,
   initialTab = 'export',
+  importOnly = false,
   incomingShare = null,
   title,
   customFileName,
@@ -54,7 +56,7 @@ export const MarkdownExportSheet: React.FC<MarkdownExportSheetProps> = ({
   onImportReplaceCurrent,
   onNotify,
 }) => {
-  const [activeTab, setActiveTab] = useState<MarkdownSheetTab>(initialTab);
+  const [activeTab, setActiveTab] = useState<MarkdownSheetTab>(importOnly ? 'import' : initialTab);
   const [exportFormat, setExportFormat] = useState<ExportFormatOption>('HEADINGS_AND_BULLETS');
   const [copied, setCopied] = useState(false);
 
@@ -69,9 +71,12 @@ export const MarkdownExportSheet: React.FC<MarkdownExportSheetProps> = ({
 
   useEffect(() => {
     if (open) {
-      setActiveTab(initialTab);
+      setActiveTab(importOnly ? 'import' : initialTab);
+      if (importOnly) {
+        setImportTarget('new');
+      }
     }
-  }, [open, initialTab]);
+  }, [open, initialTab, importOnly]);
 
   // Populate import editor automatically when receiving shared OPML/Markdown from Android
   useEffect(() => {
@@ -251,30 +256,36 @@ export const MarkdownExportSheet: React.FC<MarkdownExportSheetProps> = ({
 
         {/* Header + Export/Import Top Tab Switcher */}
         <div className="flex items-center justify-between gap-3 border-b border-[#EDF2EE] dark:border-[#24312C] px-5 py-3.5">
-          <div className="flex items-center gap-1 rounded-xl bg-[#F2F6F3] dark:bg-[#111614] p-1">
-            <button
-              type="button"
-              onClick={() => setActiveTab('export')}
-              className={`min-h-[36px] rounded-lg px-3.5 py-1.5 text-xs font-bold transition-colors whitespace-nowrap ${
-                activeTab === 'export'
-                  ? 'bg-white dark:bg-[#1E2824] text-[#1B6B54] dark:text-[#7AD7B6] shadow-xs'
-                  : 'text-[#5A6B63] dark:text-[#94A89E] hover:text-[#17211D] dark:hover:text-[#E6EEE9]'
-              }`}
-            >
-              出力
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('import')}
-              className={`min-h-[36px] rounded-lg px-3.5 py-1.5 text-xs font-bold transition-colors whitespace-nowrap ${
-                activeTab === 'import'
-                  ? 'bg-white dark:bg-[#1E2824] text-[#1B6B54] dark:text-[#7AD7B6] shadow-xs'
-                  : 'text-[#5A6B63] dark:text-[#94A89E] hover:text-[#17211D] dark:hover:text-[#E6EEE9]'
-              }`}
-            >
-              読み込み
-            </button>
-          </div>
+          {importOnly ? (
+            <h2 className="font-display text-base font-bold text-[#17211D] dark:text-[#E6EEE9]">
+              Markdown / OPML 読み込み
+            </h2>
+          ) : (
+            <div className="flex items-center gap-1 rounded-xl bg-[#F2F6F3] dark:bg-[#111614] p-1">
+              <button
+                type="button"
+                onClick={() => setActiveTab('export')}
+                className={`min-h-[36px] rounded-lg px-3.5 py-1.5 text-xs font-bold transition-colors whitespace-nowrap ${
+                  activeTab === 'export'
+                    ? 'bg-white dark:bg-[#1E2824] text-[#1B6B54] dark:text-[#7AD7B6] shadow-xs'
+                    : 'text-[#5A6B63] dark:text-[#94A89E] hover:text-[#17211D] dark:hover:text-[#E6EEE9]'
+                }`}
+              >
+                出力
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('import')}
+                className={`min-h-[36px] rounded-lg px-3.5 py-1.5 text-xs font-bold transition-colors whitespace-nowrap ${
+                  activeTab === 'import'
+                    ? 'bg-white dark:bg-[#1E2824] text-[#1B6B54] dark:text-[#7AD7B6] shadow-xs'
+                    : 'text-[#5A6B63] dark:text-[#94A89E] hover:text-[#17211D] dark:hover:text-[#E6EEE9]'
+                }`}
+              >
+                読み込み
+              </button>
+            </div>
+          )}
 
           <button
             type="button"
@@ -485,31 +496,33 @@ export const MarkdownExportSheet: React.FC<MarkdownExportSheetProps> = ({
                 </div>
               )}
 
-              {/* Target mode selector */}
-              <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[#F2F6F3] dark:bg-[#111614] p-1">
-                <button
-                  type="button"
-                  onClick={() => setImportTarget('new')}
-                  className={`min-h-[38px] rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                    importTarget === 'new'
-                      ? 'bg-white dark:bg-[#1E2824] text-[#1B6B54] dark:text-[#7AD7B6] shadow-xs'
-                      : 'text-[#5A6B63] dark:text-[#94A89E] hover:text-[#17211D] dark:hover:text-[#E6EEE9]'
-                  }`}
-                >
-                  新規マップとして作成
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setImportTarget('replace')}
-                  className={`min-h-[38px] rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                    importTarget === 'replace'
-                      ? 'bg-white dark:bg-[#1E2824] text-[#1B6B54] dark:text-[#7AD7B6] shadow-xs'
-                      : 'text-[#5A6B63] dark:text-[#94A89E] hover:text-[#17211D] dark:hover:text-[#E6EEE9]'
-                  }`}
-                >
-                  現在のマップを上書き
-                </button>
-              </div>
+              {/* Target mode selector (hidden on Home where import always creates a new map) */}
+              {!importOnly && (
+                <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[#F2F6F3] dark:bg-[#111614] p-1">
+                  <button
+                    type="button"
+                    onClick={() => setImportTarget('new')}
+                    className={`min-h-[38px] rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      importTarget === 'new'
+                        ? 'bg-white dark:bg-[#1E2824] text-[#1B6B54] dark:text-[#7AD7B6] shadow-xs'
+                        : 'text-[#5A6B63] dark:text-[#94A89E] hover:text-[#17211D] dark:hover:text-[#E6EEE9]'
+                    }`}
+                  >
+                    新規マップとして作成
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setImportTarget('replace')}
+                    className={`min-h-[38px] rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      importTarget === 'replace'
+                        ? 'bg-white dark:bg-[#1E2824] text-[#1B6B54] dark:text-[#7AD7B6] shadow-xs'
+                        : 'text-[#5A6B63] dark:text-[#94A89E] hover:text-[#17211D] dark:hover:text-[#E6EEE9]'
+                    }`}
+                  >
+                    現在のマップを上書き
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Import footer button */}
