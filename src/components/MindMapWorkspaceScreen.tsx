@@ -25,8 +25,18 @@ import {
   addSiblingNode,
   deleteNodeSubtree,
   moveNode,
+  pasteSubtreeNodes,
   updateNodeText,
+  updateNodeUrl,
 } from '../utils/mindMapTree';
+import {
+  extractSubtreeForClipboard,
+  hasStoredNodeClipboard,
+  isClipboardStorageKey,
+  resolveNodesToPaste,
+  saveNodeClipboard,
+} from '../utils/mindMapClipboard';
+import { extractMarkdownNodeLink } from '../utils/nodeLink';
 import { computeMindMapLayout } from '../utils/mindMapLayout';
 import { useVisualViewportKeyboard } from '../hooks/useVisualViewportKeyboard';
 import type { ThemeMode } from '../hooks/useTheme';
@@ -36,6 +46,7 @@ import {
   type NodeEditCursorMode,
 } from './MindMapCanvas';
 import { NodeActionDock } from './NodeActionDock';
+import { NodeLinkDialog } from './NodeLinkDialog';
 import { MapListSheet } from './MapListSheet';
 import { MarkdownExportSheet, type MarkdownSheetTab } from './MarkdownExportSheet';
 import type { IncomingSharePayload } from '../hooks/useIncomingShare';
@@ -132,12 +143,30 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
   const [undoStack, setUndoStack] = useState<HistorySnapshot[]>([]);
   const preEditSnapshotRef = useRef<HistorySnapshot | null>(null);
 
-  // Bottom sheets & snackbar
+  // Bottom sheets, dialogs & snackbar
   const [mapListOpen, setMapListOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [linkDialogOpen, setLinkDialogOpen] = useState(false);
+  const [hasClipboard, setHasClipboard] = useState<boolean>(() => hasStoredNodeClipboard());
   const [markdownTab, setMarkdownTab] = useState<MarkdownSheetTab>('export');
   const [snackbar, setSnackbar] = useState<string | null>(null);
   const snackbarTimerRef = useRef<number | null>(null);
+
+  // Keep cross-tab clipboard indicator synced when copying in another tab
+  useEffect(() => {
+    const syncClipboardState = () => setHasClipboard(hasStoredNodeClipboard());
+    const handleStorage = (e: StorageEvent) => {
+      if (isClipboardStorageKey(e.key)) {
+        syncClipboardState();
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+    window.addEventListener('focus', syncClipboardState);
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      window.removeEventListener('focus', syncClipboardState);
+    };
+  }, []);
 
   // Automatically open Import tab when receiving shared OPML/Markdown from another Android app
   useEffect(() => {
@@ -338,19 +367,36 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
     [localLayoutMode, schedulePersist]
   );
 
+  const finalizeEditedNode = useCallback(
+    (nodes: MindNode[], nodeId: string, finalText?: string): MindNode[] => {
+      let next = finalText !== undefined ? updateNodeText(nodes, nodeId, finalText) : nodes;
+      const editedNode = next.find((n) => n.nodeId === nodeId);
+      if (!editedNode) return next;
+
+      // Support power users typing `[label](url)` or `[label](10.xxxx/...)` directly into a node
+      const parsedLink = extractMarkdownNodeLink(editedNode.text);
+      if (parsedLink.url && parsedLink.text) {
+        next = updateNodeText(next, nodeId, parsedLink.text);
+        next = updateNodeUrl(next, nodeId, parsedLink.url);
+        return next;
+      }
+
+      if (editedNode.text.trim().length === 0) {
+        const fallback = nodeId === activeMap.rootNodeId ? DEFAULT_ROOT_TEXT : DEFAULT_CHILD_TEXT;
+        next = updateNodeText(next, nodeId, fallback);
+      }
+      return next;
+    },
+    [activeMap.rootNodeId]
+  );
+
   const handleCommitEditing = useCallback(
     (finalText?: string) => {
       if (!editingNodeId) return;
       const editedId = editingNodeId;
       setEditingNodeId(null);
 
-      let finalizedNodes =
-        finalText !== undefined ? updateNodeText(localNodes, editedId, finalText) : localNodes;
-      const editedNode = finalizedNodes.find((n) => n.nodeId === editedId);
-      if (editedNode && editedNode.text.trim().length === 0) {
-        const fallback = editedId === activeMap.rootNodeId ? DEFAULT_ROOT_TEXT : DEFAULT_CHILD_TEXT;
-        finalizedNodes = updateNodeText(finalizedNodes, editedId, fallback);
-      }
+      const finalizedNodes = finalizeEditedNode(localNodes, editedId, finalText);
 
       if (finalizedNodes !== localNodes) {
         setLocalNodes(finalizedNodes);
@@ -365,8 +411,8 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
       schedulePersist(finalizedNodes, localLayoutMode, true);
     },
     [
-      activeMap.rootNodeId,
       editingNodeId,
+      finalizeEditedNode,
       localLayoutMode,
       localNodes,
       pushUndo,
@@ -378,19 +424,9 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
   const handleCommitAndAddChild = useCallback(
     (finalText?: string) => {
       const parentId = editingNodeId ?? selectedNodeId;
-      let finalizedNodes =
-        editingNodeId && finalText !== undefined
-          ? updateNodeText(localNodes, editingNodeId, finalText)
-          : localNodes;
-
-      if (editingNodeId) {
-        const editedNode = finalizedNodes.find((n) => n.nodeId === editingNodeId);
-        if (editedNode && editedNode.text.trim().length === 0) {
-          const fallback =
-            editingNodeId === activeMap.rootNodeId ? DEFAULT_ROOT_TEXT : DEFAULT_CHILD_TEXT;
-          finalizedNodes = updateNodeText(finalizedNodes, editingNodeId, fallback);
-        }
-      }
+      const finalizedNodes = editingNodeId
+        ? finalizeEditedNode(localNodes, editingNodeId, finalText)
+        : localNodes;
 
       const pre = preEditSnapshotRef.current;
       preEditSnapshotRef.current = null;
@@ -430,6 +466,7 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
     [
       activeMap.rootNodeId,
       editingNodeId,
+      finalizeEditedNode,
       localLayoutMode,
       localNodes,
       pushUndo,
@@ -443,19 +480,9 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
   const handleCommitAndAddSibling = useCallback(
     (finalText?: string) => {
       const currentId = editingNodeId ?? selectedNodeId;
-      let finalizedNodes =
-        editingNodeId && finalText !== undefined
-          ? updateNodeText(localNodes, editingNodeId, finalText)
-          : localNodes;
-
-      if (editingNodeId) {
-        const editedNode = finalizedNodes.find((n) => n.nodeId === editingNodeId);
-        if (editedNode && editedNode.text.trim().length === 0) {
-          const fallback =
-            editingNodeId === activeMap.rootNodeId ? DEFAULT_ROOT_TEXT : DEFAULT_CHILD_TEXT;
-          finalizedNodes = updateNodeText(finalizedNodes, editingNodeId, fallback);
-        }
-      }
+      const finalizedNodes = editingNodeId
+        ? finalizeEditedNode(localNodes, editingNodeId, finalText)
+        : localNodes;
 
       const pre = preEditSnapshotRef.current;
       preEditSnapshotRef.current = null;
@@ -505,6 +532,7 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
     [
       activeMap.rootNodeId,
       editingNodeId,
+      finalizeEditedNode,
       localLayoutMode,
       localNodes,
       pushUndo,
@@ -513,6 +541,173 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
       showSnackbar,
     ]
   );
+
+  const handleOpenLinkDialog = useCallback(() => {
+    if (editingNodeId) {
+      handleCommitEditing();
+    }
+    setLinkDialogOpen(true);
+  }, [editingNodeId, handleCommitEditing]);
+
+  const handleSaveNodeLink = useCallback(
+    (url: string | null) => {
+      const target = localNodes.find((n) => n.nodeId === selectedNodeId);
+      if (!target) return;
+      if ((target.url ?? null) === url) return;
+
+      pushUndo({
+        nodes: localNodes,
+        layoutMode: localLayoutMode,
+        selectedNodeId,
+      });
+
+      const nextNodes = updateNodeUrl(localNodes, selectedNodeId, url);
+      setHasEditedInSession(true);
+      setLocalNodes(nextNodes);
+      schedulePersist(nextNodes, localLayoutMode, true);
+      showSnackbar(url ? 'リンクを設定しました' : 'リンクを解除しました');
+    },
+    [localLayoutMode, localNodes, pushUndo, schedulePersist, selectedNodeId, showSnackbar]
+  );
+
+  // Copy / Cut / Paste selected node & subtree (works across different maps and tabs)
+  const handleCopyNode = useCallback(() => {
+    if (editingNodeId) {
+      handleCommitEditing();
+    }
+    const payload = extractSubtreeForClipboard(localNodes, selectedNodeId);
+    if (!payload) return;
+    saveNodeClipboard(payload);
+    setHasClipboard(true);
+    const label = payload.nodes[0]?.text.trim() || DEFAULT_CHILD_TEXT;
+    const shortLabel = label.length > 18 ? `${label.slice(0, 18)}…` : label;
+    showSnackbar(
+      payload.nodes.length > 1
+        ? `「${shortLabel}」ほか計 ${payload.nodes.length} 個のノードをコピーしました`
+        : `「${shortLabel}」をコピーしました`
+    );
+  }, [editingNodeId, handleCommitEditing, localNodes, selectedNodeId, showSnackbar]);
+
+  const handleCutNode = useCallback(() => {
+    if (editingNodeId) {
+      handleCommitEditing();
+    }
+    const payload = extractSubtreeForClipboard(localNodes, selectedNodeId);
+    if (!payload) return;
+    saveNodeClipboard(payload);
+    setHasClipboard(true);
+
+    if (selectedNodeId === activeMap.rootNodeId) {
+      showSnackbar('メインテーマをコピーしました（削除はされません）');
+      return;
+    }
+
+    const snapshot: HistorySnapshot = {
+      nodes: localNodes,
+      layoutMode: localLayoutMode,
+      selectedNodeId,
+    };
+    const res = deleteNodeSubtree(localNodes, activeMap.rootNodeId, selectedNodeId);
+    if (!res) return;
+
+    pushUndo(snapshot);
+    setEditingNodeId(null);
+    preEditSnapshotRef.current = null;
+    setLocalNodes(res.nodes);
+    setSelectedNodeId(res.nextSelectedId);
+    schedulePersist(res.nodes, localLayoutMode, true);
+    showSnackbar(
+      payload.nodes.length > 1
+        ? `${payload.nodes.length} 個のノードを切り取りました`
+        : 'ノードを切り取りました'
+    );
+  }, [
+    activeMap.rootNodeId,
+    editingNodeId,
+    handleCommitEditing,
+    localLayoutMode,
+    localNodes,
+    pushUndo,
+    schedulePersist,
+    selectedNodeId,
+    showSnackbar,
+  ]);
+
+  const handlePasteWithExternalText = useCallback(
+    (externalText?: string | null) => {
+      if (editingNodeId) {
+        handleCommitEditing();
+      }
+      const clipboardNodes = resolveNodesToPaste(externalText);
+      if (!clipboardNodes || clipboardNodes.length === 0) {
+        showSnackbar('貼り付けできるノードがありません');
+        return;
+      }
+
+      if (localNodes.length >= MAX_NODES) {
+        showSnackbar(`ノード数は最大 ${MAX_NODES} 個までです`);
+        return;
+      }
+
+      const res = pasteSubtreeNodes(
+        localNodes,
+        activeMap.rootNodeId,
+        selectedNodeId,
+        clipboardNodes
+      );
+      if (!res) {
+        showSnackbar('ノードの貼り付けに失敗しました');
+        return;
+      }
+
+      pushUndo({
+        nodes: localNodes,
+        layoutMode: localLayoutMode,
+        selectedNodeId,
+      });
+
+      setHasEditedInSession(true);
+      setLocalNodes(res.nodes);
+      const focusNodeId = res.pastedRootIds[0] ?? selectedNodeId;
+      setSelectedNodeId(focusNodeId);
+      schedulePersist(res.nodes, localLayoutMode, true);
+      requestAnimationFrame(() => {
+        canvasRef.current?.ensureNodeVisible(focusNodeId);
+        canvasRef.current?.focusStandbyEditor();
+      });
+
+      if (res.truncated) {
+        showSnackbar(`${res.pastedCount} 個を貼り付けました（上限 ${MAX_NODES} 個まで）`);
+      } else if (res.pastedCount > 1) {
+        showSnackbar(`${res.pastedCount} 個のノードを貼り付けました`);
+      } else {
+        showSnackbar('ノードを貼り付けました');
+      }
+    },
+    [
+      activeMap.rootNodeId,
+      editingNodeId,
+      handleCommitEditing,
+      localLayoutMode,
+      localNodes,
+      pushUndo,
+      schedulePersist,
+      selectedNodeId,
+      showSnackbar,
+    ]
+  );
+
+  const handlePasteFromButton = useCallback(async () => {
+    let externalText: string | null = null;
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+      try {
+        externalText = await navigator.clipboard.readText();
+      } catch {
+        // Fallback smoothly to cross-map localStorage clipboard when OS clipboard read isn't permitted
+      }
+    }
+    handlePasteWithExternalText(externalText);
+  }, [handlePasteWithExternalText]);
 
   // 3 Core Actions (NodeActionDock)
   const handleAddSibling = useCallback(() => {
@@ -789,13 +984,7 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
       if (!editingNodeId) return false;
       const editedId = editingNodeId;
 
-      let finalizedNodes =
-        finalText !== undefined ? updateNodeText(localNodes, editedId, finalText) : localNodes;
-      const editedNode = finalizedNodes.find((n) => n.nodeId === editedId);
-      if (editedNode && editedNode.text.trim().length === 0) {
-        const fallback = editedId === activeMap.rootNodeId ? DEFAULT_ROOT_TEXT : DEFAULT_CHILD_TEXT;
-        finalizedNodes = updateNodeText(finalizedNodes, editedId, fallback);
-      }
+      const finalizedNodes = finalizeEditedNode(localNodes, editedId, finalText);
 
       const nextNodeId = findArrowTargetNodeId(finalizedNodes, editedId, direction);
       if (!nextNodeId) {
@@ -821,8 +1010,8 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
       return true;
     },
     [
-      activeMap.rootNodeId,
       editingNodeId,
+      finalizeEditedNode,
       findArrowTargetNodeId,
       localLayoutMode,
       localNodes,
@@ -866,7 +1055,7 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
   // Helpful keyboard shortcuts for desktop PWA users
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (mapListOpen || exportOpen) return;
+      if (mapListOpen || exportOpen || linkDialogOpen) return;
 
       const targetEl = e.target as HTMLElement | null;
       const isStandbyEditor = targetEl?.dataset?.standbyEditor === 'true';
@@ -882,6 +1071,33 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
         if (!editingNodeId && !isFormControl) {
           e.preventDefault();
           handleUndo();
+        }
+        return;
+      }
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && !e.shiftKey) {
+        if (!isFormControl) {
+          e.preventDefault();
+          handleOpenLinkDialog();
+        }
+        return;
+      }
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c' && !e.shiftKey) {
+        if (!editingNodeId && !isFormControl) {
+          const selection = window.getSelection?.()?.toString() ?? '';
+          if (!selection) {
+            e.preventDefault();
+            handleCopyNode();
+          }
+        }
+        return;
+      }
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'x' && !e.shiftKey) {
+        if (!editingNodeId && !isFormControl) {
+          e.preventDefault();
+          handleCutNode();
         }
         return;
       }
@@ -968,8 +1184,30 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
       }
     };
 
+    const handlePaste = (e: ClipboardEvent) => {
+      if (mapListOpen || exportOpen || linkDialogOpen || editingNodeId) return;
+      const targetEl = e.target as HTMLElement | null;
+      const isStandbyEditor = targetEl?.dataset?.standbyEditor === 'true';
+      const isFormControl =
+        targetEl &&
+        !isStandbyEditor &&
+        (targetEl.tagName === 'INPUT' ||
+          targetEl.tagName === 'TEXTAREA' ||
+          targetEl.tagName === 'SELECT' ||
+          targetEl.isContentEditable);
+      if (isFormControl) return;
+
+      e.preventDefault();
+      const text = e.clipboardData?.getData('text/plain') ?? '';
+      handlePasteWithExternalText(text);
+    };
+
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    window.addEventListener('paste', handlePaste);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('paste', handlePaste);
+    };
   }, [
     activeMap.rootNodeId,
     editingNodeId,
@@ -977,15 +1215,24 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
     handleAddChild,
     handleAddSibling,
     handleArrowNavigate,
+    handleCopyNode,
+    handleCutNode,
     handleDeleteSelected,
+    handleOpenLinkDialog,
+    handlePasteWithExternalText,
     handleStartEditing,
     handleStartOverwriteEditing,
     handleUndo,
+    linkDialogOpen,
     mapListOpen,
     selectedNodeId,
   ]);
 
   const isRootSelected = selectedNodeId === activeMap.rootNodeId;
+  const selectedNode = useMemo(
+    () => localNodes.find((n) => n.nodeId === selectedNodeId) ?? localNodes[0],
+    [localNodes, selectedNodeId]
+  );
   const showOnboardingHint = localNodes.length <= 1 && !hasEditedInSession && !editingNodeId;
   const layoutLabel = localLayoutMode === 'BALANCED' ? '左右バランス' : '右展開ツリー';
 
@@ -1001,7 +1248,7 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
         selectedNodeId={selectedNodeId}
         editingNodeId={editingNodeId}
         editCursorMode={editCursorMode}
-        imeStandbyEnabled={!mapListOpen && !exportOpen}
+        imeStandbyEnabled={!mapListOpen && !exportOpen && !linkDialogOpen}
         keyboardInset={keyboardInset}
         viewportHeight={viewportHeight}
         isDark={theme === 'dark'}
@@ -1138,12 +1385,17 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
         </div>
       )}
 
-      {/* Bottom-right icon-only NodeActionDock (floats above keyboard via keyboardInset) */}
+      {/* Bottom icon-only NodeActionDock + Copy/Paste dock (floats above keyboard via keyboardInset) */}
       <NodeActionDock
         canAddSibling={!isRootSelected && localNodes.length < MAX_NODES}
         canAddChild={localNodes.length < MAX_NODES}
         canDelete={!isRootSelected}
+        hasLink={Boolean(selectedNode?.url)}
+        hasClipboard={hasClipboard}
         keyboardInset={keyboardInset}
+        onCopyNode={handleCopyNode}
+        onPasteNode={() => void handlePasteFromButton()}
+        onEditLink={handleOpenLinkDialog}
         onAddSibling={handleAddSibling}
         onAddChild={handleAddChild}
         onDelete={handleDeleteSelected}
@@ -1238,6 +1490,21 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
         }}
         onToggleTheme={onToggleTheme}
         onNotify={showSnackbar}
+      />
+
+      {/* Node URL / DOI Link Editor Dialog */}
+      <NodeLinkDialog
+        open={linkDialogOpen}
+        nodeText={
+          selectedNode?.text ||
+          (isRootSelected ? DEFAULT_ROOT_TEXT : DEFAULT_CHILD_TEXT)
+        }
+        initialUrl={selectedNode?.url}
+        onClose={() => {
+          setLinkDialogOpen(false);
+          requestAnimationFrame(() => canvasRef.current?.focusStandbyEditor());
+        }}
+        onSave={handleSaveNodeLink}
       />
 
       {/* Markdown / OPML Export & Import Bottom Sheet */}

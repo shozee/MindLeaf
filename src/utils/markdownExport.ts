@@ -4,6 +4,7 @@ import {
   type MindNode,
 } from '../types/mindmap';
 import { getChildren } from './mindMapTree';
+import { formatMarkdownNodeLink } from './nodeLink';
 
 export function exportMindMapToMarkdown(
   nodes: MindNode[],
@@ -25,7 +26,8 @@ export function exportMindMapToMarkdown(
     if (visited.has(node.nodeId)) return;
     visited.add(node.nodeId);
 
-    const text = cleanLine(node.text, depth === 0 ? DEFAULT_ROOT_TEXT : 'トピック');
+    const plainText = cleanLine(node.text, depth === 0 ? DEFAULT_ROOT_TEXT : 'トピック');
+    const text = formatMarkdownNodeLink(plainText, node.url);
 
     if (style === 'HEADINGS_AND_BULLETS') {
       if (depth === 0) {

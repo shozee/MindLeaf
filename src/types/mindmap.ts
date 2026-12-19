@@ -15,6 +15,7 @@ export interface MindNode {
   orderIndex: number;
   colorIndex: number;
   side?: 'LEFT' | 'RIGHT';
+  url?: string;
 }
 
 export interface MindMapDocument {

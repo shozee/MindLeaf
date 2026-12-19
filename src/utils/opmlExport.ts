@@ -1,5 +1,6 @@
 import { DEFAULT_ROOT_TEXT, type MindNode } from '../types/mindmap';
 import { getChildren } from './mindMapTree';
+import { normalizeNodeLink } from './nodeLink';
 
 function escapeXmlAttr(value: string): string {
   return value
@@ -54,12 +55,14 @@ export function exportMindMapToOpml(
       const indent = '  '.repeat(depth + 2);
       const rawText = (node.text ?? '').trim() || (depth === 0 ? DEFAULT_ROOT_TEXT : 'トピック');
       const attrText = escapeXmlAttr(rawText);
+      const safeUrl = normalizeNodeLink(node.url);
+      const urlAttr = safeUrl ? ` url="${escapeXmlAttr(safeUrl)}"` : '';
       const children = getChildren(nodes, node.nodeId).filter((c) => !visited.has(c.nodeId));
 
       if (children.length === 0) {
-        lines.push(`${indent}<outline text="${attrText}" />`);
+        lines.push(`${indent}<outline text="${attrText}"${urlAttr} />`);
       } else {
-        lines.push(`${indent}<outline text="${attrText}">`);
+        lines.push(`${indent}<outline text="${attrText}"${urlAttr}>`);
         for (const child of children) {
           visit(child, depth + 1);
         }

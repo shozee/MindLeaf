@@ -8,6 +8,7 @@ import {
   type MindNode,
 } from '../types/mindmap';
 import { generateNodeId } from './mindMapTree';
+import { extractMarkdownNodeLink } from './nodeLink';
 
 export interface MarkdownImportResult {
   title: string;
@@ -20,6 +21,7 @@ interface RawParsedNode {
   nodeId: string;
   parentId: string;
   text: string;
+  url?: string;
 }
 
 function stripFilenameExtension(filename?: string): string {
@@ -89,13 +91,15 @@ export function parseMarkdownToMindMap(
     const headingMatch = rawLine.match(/^\s*(#{1,6})\s+(.*)$/);
     if (headingMatch) {
       const level = headingMatch[1].length;
-      const text = headingMatch[2].replace(/\s+#+\s*$/, '').trim();
-      if (!text) continue;
+      const rawText = headingMatch[2].replace(/\s+#+\s*$/, '').trim();
+      if (!rawText) continue;
+      const parsed = extractMarkdownNodeLink(rawText);
 
       bulletStack.length = 0;
 
       if (level === 1 && !rootAssignedFromH1 && rawNodes.length === 1) {
-        rawNodes[0].text = cleanNodeText(text, fallbackTitle);
+        rawNodes[0].text = cleanNodeText(parsed.text, fallbackTitle);
+        rawNodes[0].url = parsed.url;
         rootAssignedFromH1 = true;
         headingStack.length = 0;
         headingStack.push({ level: 1, nodeId: rootId });
@@ -111,7 +115,8 @@ export function parseMarkdownToMindMap(
       rawNodes.push({
         nodeId,
         parentId,
-        text: cleanNodeText(text, DEFAULT_CHILD_TEXT),
+        text: cleanNodeText(parsed.text, DEFAULT_CHILD_TEXT),
+        ...(parsed.url ? { url: parsed.url } : {}),
       });
       headingStack.push({ level, nodeId });
       continue;
@@ -121,8 +126,9 @@ export function parseMarkdownToMindMap(
     const listMatch = rawLine.match(/^([ \t]*)(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.*)$/);
     if (listMatch) {
       const indent = measureIndent(listMatch[1]);
-      const text = listMatch[2].trim();
-      if (!text) continue;
+      const rawText = listMatch[2].trim();
+      if (!rawText) continue;
+      const parsed = extractMarkdownNodeLink(rawText);
 
       while (bulletStack.length > 0 && bulletStack[bulletStack.length - 1].indent >= indent) {
         bulletStack.pop();
@@ -137,7 +143,8 @@ export function parseMarkdownToMindMap(
       rawNodes.push({
         nodeId,
         parentId,
-        text: cleanNodeText(text, DEFAULT_CHILD_TEXT),
+        text: cleanNodeText(parsed.text, DEFAULT_CHILD_TEXT),
+        ...(parsed.url ? { url: parsed.url } : {}),
       });
       bulletStack.push({ indent, nodeId });
       continue;
@@ -146,9 +153,11 @@ export function parseMarkdownToMindMap(
     // Plain text line fallback
     const cleanPlain = trimmed.replace(/^>\s*/, '').trim();
     if (!cleanPlain) continue;
+    const parsedPlain = extractMarkdownNodeLink(cleanPlain);
 
     if (!rootAssignedFromH1 && rawNodes.length === 1 && !fallbackFilename) {
-      rawNodes[0].text = cleanNodeText(cleanPlain, fallbackTitle);
+      rawNodes[0].text = cleanNodeText(parsedPlain.text, fallbackTitle);
+      rawNodes[0].url = parsedPlain.url;
       rootAssignedFromH1 = true;
       continue;
     }
@@ -161,7 +170,8 @@ export function parseMarkdownToMindMap(
     rawNodes.push({
       nodeId,
       parentId,
-      text: cleanNodeText(cleanPlain, DEFAULT_CHILD_TEXT),
+      text: cleanNodeText(parsedPlain.text, DEFAULT_CHILD_TEXT),
+      ...(parsedPlain.url ? { url: parsedPlain.url } : {}),
     });
   }
 
@@ -187,6 +197,7 @@ export function parseMarkdownToMindMap(
       text: cleanNodeText(boundedRaw[0].text, fallbackTitle),
       orderIndex: 0,
       colorIndex: 0,
+      ...(boundedRaw[0].url ? { url: boundedRaw[0].url } : {}),
     },
   ];
 
@@ -201,6 +212,7 @@ export function parseMarkdownToMindMap(
         text: child.text,
         orderIndex: idx,
         colorIndex,
+        ...(child.url ? { url: child.url } : {}),
       });
       assignSubtree(child.nodeId, colorIndex);
     });

@@ -119,14 +119,21 @@ export function getBranchStrokeWidth(depth: number, isSelected: boolean): number
   return isSelected ? base + 1.0 : base;
 }
 
-function measureNodeBox(text: string, depth: number): { width: number; height: number } {
+const LINK_ICON_RESERVE = 24;
+
+function measureNodeBox(
+  text: string,
+  depth: number,
+  hasLink = false
+): { width: number; height: number } {
   const displayText = text.length > 0 ? text : ' ';
   const fontFamily = '"Noto Sans JP", "Plus Jakarta Sans", sans-serif';
+  const linkReserve = hasLink ? LINK_ICON_RESERVE : 0;
 
   if (depth === 0) {
     const font = `700 16px ${fontFamily}`;
     const rawLines = displayText.split('\n');
-    const maxContentWidth = ROOT_MAX_WIDTH - ROOT_PAD_X * 2;
+    const maxContentWidth = ROOT_MAX_WIDTH - ROOT_PAD_X * 2 - linkReserve;
     let totalLines = 0;
     let longestLine = 0;
 
@@ -142,14 +149,17 @@ function measureNodeBox(text: string, depth: number): { width: number; height: n
       }
     }
 
-    const width = Math.max(ROOT_MIN_WIDTH, Math.min(ROOT_MAX_WIDTH, Math.ceil(longestLine + ROOT_PAD_X * 2 + 4)));
+    const width = Math.max(
+      ROOT_MIN_WIDTH,
+      Math.min(ROOT_MAX_WIDTH, Math.ceil(longestLine + ROOT_PAD_X * 2 + linkReserve + 4))
+    );
     const height = Math.max(52, totalLines * ROOT_LINE_HEIGHT + ROOT_PAD_Y * 2);
     return { width, height };
   }
 
   const metrics = getBranchBoxMetrics(depth);
   const font = `${metrics.fontWeight} ${metrics.fontSize}px ${fontFamily}`;
-  const maxContentWidth = BRANCH_MAX_WIDTH - BRANCH_PAD_X * 2;
+  const maxContentWidth = BRANCH_MAX_WIDTH - BRANCH_PAD_X * 2 - linkReserve;
 
   const rawLines = displayText.split('\n');
   let totalLines = 0;
@@ -169,7 +179,7 @@ function measureNodeBox(text: string, depth: number): { width: number; height: n
 
   const width = Math.max(
     BRANCH_MIN_WIDTH,
-    Math.min(BRANCH_MAX_WIDTH, Math.ceil(longestLine + BRANCH_PAD_X * 2 + 8))
+    Math.min(BRANCH_MAX_WIDTH, Math.ceil(longestLine + BRANCH_PAD_X * 2 + linkReserve + 8))
   );
   const height =
     Math.max(1, totalLines) * metrics.lineHeight +
@@ -194,7 +204,7 @@ function buildMeasureTree(
   visited: Set<string>
 ): MeasureTree {
   visited.add(node.nodeId);
-  const box = measureNodeBox(node.text, depth);
+  const box = measureNodeBox(node.text, depth, Boolean(node.url));
   const rawChildren = getChildren(nodes, node.nodeId).filter((c) => !visited.has(c.nodeId));
   const children = rawChildren.map((child) => buildMeasureTree(nodes, child, depth + 1, visited));
 

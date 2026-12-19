@@ -9,6 +9,7 @@ import {
   type MindMapDocument,
   type MindNode,
 } from '../types/mindmap';
+import { normalizeNodeLink } from '../utils/nodeLink';
 
 const STORAGE_KEY = 'mindleaf_local_maps_v1';
 
@@ -37,6 +38,7 @@ export function sanitizeNodes(nodes: MindNode[], rootNodeId = 'root'): MindNode[
       parentId === rootNodeId && (node.side === 'LEFT' || node.side === 'RIGHT')
         ? node.side
         : undefined;
+    const url = normalizeNodeLink(node.url) ?? undefined;
     return {
       nodeId,
       parentId,
@@ -44,6 +46,7 @@ export function sanitizeNodes(nodes: MindNode[], rootNodeId = 'root'): MindNode[
       orderIndex: Math.max(0, Math.min(1000, Math.floor(Number(node.orderIndex) || 0))),
       colorIndex: Math.max(0, Math.min(10, Math.floor(Number(node.colorIndex) || 0))),
       ...(side ? { side } : {}),
+      ...(url ? { url } : {}),
     };
   });
 

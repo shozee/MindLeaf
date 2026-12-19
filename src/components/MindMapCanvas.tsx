@@ -8,6 +8,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { ExternalLink } from 'lucide-react';
 import {
   DEFAULT_CHILD_TEXT,
   DEFAULT_ROOT_TEXT,
@@ -24,6 +25,7 @@ import {
   getBranchBoxMetrics,
 } from '../utils/mindMapLayout';
 import { canDropNode, getDescendantIds } from '../utils/mindMapTree';
+import { isSafeHttpUrl } from '../utils/nodeLink';
 
 export type NodeEditCursorMode = 'SELECT_ALL' | 'CARET_END';
 
@@ -388,6 +390,12 @@ const InlineNodeEditor: React.FC<InlineNodeEditorProps> = ({
         }
         onChangeText(nodeId, val);
       }}
+      onPaste={(e) => {
+        // In STANDBY mode, stop pasted text from entering the hidden textarea and let window's paste handler paste nodes
+        if (!isEditing && !promotedToEditRef.current) {
+          e.preventDefault();
+        }
+      }}
       onKeyDown={(e) => {
         const isImeActive =
           isComposingRef.current ||
@@ -402,8 +410,18 @@ const InlineNodeEditor: React.FC<InlineNodeEditorProps> = ({
             return;
           }
 
-          if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+          const lowerKey = e.key.toLowerCase();
+          if (
+            (e.metaKey || e.ctrlKey) &&
+            !e.shiftKey &&
+            (lowerKey === 'z' || lowerKey === 'k' || lowerKey === 'c' || lowerKey === 'x')
+          ) {
             e.preventDefault();
+            return;
+          }
+
+          if ((e.metaKey || e.ctrlKey) && !e.shiftKey && lowerKey === 'v') {
+            // Allow native paste event to fire and bubble to window's node-paste listener
             return;
           }
 
@@ -1342,6 +1360,8 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
             const standbyFocusable =
               imeStandbyEnabled && isFinePointer && lastPointerTypeRef.current !== 'touch';
 
+            const safeLinkUrl = isSafeHttpUrl(ln.node.url) ? ln.node.url : null;
+
             if (isRoot) {
               return (
                 <div
@@ -1362,8 +1382,28 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
                   className="flex cursor-pointer items-center justify-center rounded-[26px] bg-[#1B6B54] dark:bg-[#7AD7B6] px-6 py-3 text-white dark:text-[#0B261E] transition-shadow duration-150"
                 >
                   {!isEditing && (
-                    <div className="w-full break-words text-center text-[16px] font-bold leading-[24px] whitespace-pre-wrap">
-                      {ln.node.text || DEFAULT_ROOT_TEXT}
+                    <div className="flex w-full items-center justify-center gap-1.5">
+                      <div
+                        className={`min-w-0 break-words text-center text-[16px] font-bold leading-[24px] whitespace-pre-wrap ${
+                          safeLinkUrl ? 'underline decoration-white/55 dark:decoration-[#0B261E]/55 underline-offset-2' : ''
+                        }`}
+                      >
+                        {ln.node.text || DEFAULT_ROOT_TEXT}
+                      </div>
+                      {safeLinkUrl && (
+                        <a
+                          href={safeLinkUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => e.stopPropagation()}
+                          title={safeLinkUrl}
+                          aria-label={`${ln.node.text || DEFAULT_ROOT_TEXT} のリンクを開く`}
+                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-white/90 dark:text-[#0B261E]/90 transition-colors hover:bg-white/20 dark:hover:bg-black/10"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                      )}
                     </div>
                   )}
                   {(isSelected || isEditing) && (
@@ -1424,8 +1464,30 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
                   className="relative flex h-full w-full items-center rounded-[8px] px-2.5 text-[#17211D] dark:text-[#E6EEE9]"
                 >
                   {!isEditing && (
-                    <div className={`w-full break-words whitespace-pre-wrap ${fontSize}`}>
-                      {ln.node.text || DEFAULT_CHILD_TEXT}
+                    <div className="flex w-full items-center gap-1">
+                      <div
+                        className={`min-w-0 flex-1 break-words whitespace-pre-wrap ${fontSize} ${
+                          safeLinkUrl
+                            ? 'text-[#145542] dark:text-[#8EE0C2] underline decoration-[#1B6B54]/40 dark:decoration-[#7AD7B6]/45 underline-offset-2'
+                            : ''
+                        }`}
+                      >
+                        {ln.node.text || DEFAULT_CHILD_TEXT}
+                      </div>
+                      {safeLinkUrl && (
+                        <a
+                          href={safeLinkUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => e.stopPropagation()}
+                          title={safeLinkUrl}
+                          aria-label={`${ln.node.text || DEFAULT_CHILD_TEXT} のリンクを開く`}
+                          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[#1B6B54] dark:text-[#7AD7B6] transition-colors hover:bg-[#1B6B54]/14 dark:hover:bg-[#7AD7B6]/18"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                      )}
                     </div>
                   )}
                   {(isSelected || isEditing) && (

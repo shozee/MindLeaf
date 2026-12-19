@@ -6,6 +6,8 @@ import {
   type DropTarget,
   type MindNode,
 } from '../types/mindmap';
+import { normalizeNodeLink } from './nodeLink';
+import type { ClipboardNode } from './mindMapClipboard';
 
 export function generateNodeId(): string {
   const raw =
@@ -253,6 +255,22 @@ export function updateNodeText(
   return nodes.map((n) => (n.nodeId === nodeId ? { ...n, text: clamped } : n));
 }
 
+export function updateNodeUrl(
+  nodes: MindNode[],
+  nodeId: string,
+  rawUrl: string | undefined | null
+): MindNode[] {
+  const safeUrl = normalizeNodeLink(rawUrl);
+  return nodes.map((n) => {
+    if (n.nodeId !== nodeId) return n;
+    if (!safeUrl) {
+      const { url: _removed, ...rest } = n;
+      return rest;
+    }
+    return { ...n, url: safeUrl };
+  });
+}
+
 export function canDropNode(
   nodes: MindNode[],
   rootNodeId: string,
@@ -361,4 +379,95 @@ export function moveNode(
 
   updated = normalizeSiblingOrder(updated, newParentId, newSiblings);
   return updated;
+}
+
+export function pasteSubtreeNodes(
+  nodes: MindNode[],
+  rootNodeId: string,
+  targetParentId: string,
+  clipboardNodes: ClipboardNode[]
+): {
+  nodes: MindNode[];
+  pastedRootIds: string[];
+  pastedCount: number;
+  truncated: boolean;
+} | null {
+  if (clipboardNodes.length === 0) return null;
+  const remainingCapacity = MAX_NODES - nodes.length;
+  if (remainingCapacity <= 0) return null;
+
+  const { nodes: pinnedNodes, sideMap } = pinDepth1Sides(nodes, rootNodeId);
+  const targetParent = pinnedNodes.find((n) => n.nodeId === targetParentId);
+  if (!targetParent) return null;
+
+  const workingNodes = [...pinnedNodes];
+  const workingSideMap = new Map(sideMap);
+  const boundedClipboard = clipboardNodes.slice(0, remainingCapacity);
+  const truncated = clipboardNodes.length > remainingCapacity;
+
+  const idMap = new Map<string, string>();
+  const colorMap = new Map<string, number>();
+  const childCountByParent = new Map<string, number>();
+  const pastedRootIds: string[] = [];
+
+  const getNextOrderIndex = (parentId: string): number => {
+    const cached = childCountByParent.get(parentId);
+    if (cached !== undefined) {
+      childCountByParent.set(parentId, cached + 1);
+      return cached;
+    }
+    const currentCount = getChildren(workingNodes, parentId).length;
+    childCountByParent.set(parentId, currentCount + 1);
+    return currentCount;
+  };
+
+  for (const item of boundedClipboard) {
+    const mappedParentId =
+      item.localParentId && idMap.has(item.localParentId)
+        ? idMap.get(item.localParentId)!
+        : targetParentId;
+
+    const isTopPasted = mappedParentId === targetParentId;
+    const newNodeId = generateNodeId();
+    idMap.set(item.localId, newNodeId);
+
+    let colorIndex: number;
+    let side: 'LEFT' | 'RIGHT' | undefined;
+
+    if (mappedParentId === rootNodeId) {
+      colorIndex = pickLeastUsedColorIndex(workingNodes, rootNodeId);
+      side = pickBalancedNewSide(workingSideMap);
+      workingSideMap.set(newNodeId, side);
+    } else if (colorMap.has(mappedParentId)) {
+      colorIndex = colorMap.get(mappedParentId)!;
+    } else {
+      colorIndex = targetParent.colorIndex;
+    }
+
+    colorMap.set(newNodeId, colorIndex);
+    const safeUrl = normalizeNodeLink(item.url) ?? undefined;
+    const text = String(item.text ?? '').slice(0, MAX_NODE_TEXT_LENGTH) || DEFAULT_CHILD_TEXT;
+
+    const newNode: MindNode = {
+      nodeId: newNodeId,
+      parentId: mappedParentId,
+      text,
+      orderIndex: getNextOrderIndex(mappedParentId),
+      colorIndex,
+      ...(side ? { side } : {}),
+      ...(safeUrl ? { url: safeUrl } : {}),
+    };
+
+    workingNodes.push(newNode);
+    if (isTopPasted) {
+      pastedRootIds.push(newNodeId);
+    }
+  }
+
+  return {
+    nodes: workingNodes,
+    pastedRootIds,
+    pastedCount: boundedClipboard.length,
+    truncated,
+  };
 }

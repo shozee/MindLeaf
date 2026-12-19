@@ -1,11 +1,16 @@
 import React from 'react';
-import { Trash2 } from 'lucide-react';
+import { ClipboardPaste, Copy, Link2, Trash2 } from 'lucide-react';
 
 interface NodeActionDockProps {
   canAddSibling: boolean;
   canAddChild: boolean;
   canDelete: boolean;
+  hasLink: boolean;
+  hasClipboard: boolean;
   keyboardInset: number;
+  onCopyNode: () => void;
+  onPasteNode: () => void;
+  onEditLink: () => void;
   onAddSibling: () => void;
   onAddChild: () => void;
   onDelete: () => void;
@@ -98,63 +103,122 @@ export const NodeActionDock: React.FC<NodeActionDockProps> = ({
   canAddSibling,
   canAddChild,
   canDelete,
+  hasLink,
+  hasClipboard,
   keyboardInset,
+  onCopyNode,
+  onPasteNode,
+  onEditLink,
   onAddSibling,
   onAddChild,
   onDelete,
 }) => {
-  // Prevent button press from blurring the active inline input before adding the next node
+  // Prevent button press from blurring the active inline input before executing node actions
   const keepFocusOnPointerDown = (e: React.PointerEvent) => {
     e.preventDefault();
   };
 
+  const bottomOffset = `calc(${keyboardInset}px + max(env(safe-area-inset-bottom), 18px))`;
+
   return (
-    <div
-      className="fixed right-4 z-30 flex items-center gap-2.5 transition-[bottom] duration-150 ease-out"
-      style={{
-        bottom: `calc(${keyboardInset}px + max(env(safe-area-inset-bottom), 18px))`,
-      }}
-      role="toolbar"
-      aria-label="ノード操作"
-    >
-      {/* 同階層ノード作成 */}
-      <button
-        type="button"
-        disabled={!canAddSibling}
-        onPointerDown={keepFocusOnPointerDown}
-        onClick={onAddSibling}
-        aria-label="同階層ノードを追加"
-        title="同階層ノードを追加"
-        className="flex h-[52px] w-[52px] items-center justify-center rounded-[16px] border border-[#DCE6DF] dark:border-[#2A3832] bg-white/95 dark:bg-[#1E2824]/95 text-[#1B6B54] dark:text-[#7AD7B6] shadow-[0_6px_20px_rgba(23,33,29,0.10)] dark:shadow-[0_6px_20px_rgba(0,0,0,0.38)] backdrop-blur-md transition-transform duration-150 active:scale-95 disabled:opacity-35 disabled:shadow-none disabled:active:scale-100 hover:bg-[#F7FAF8] dark:hover:bg-[#25322D] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C96A3B]"
+    <>
+      {/* Bottom-left clipboard actions: Copy & Paste (works across maps) */}
+      <div
+        className="fixed left-4 z-30 flex items-center gap-2 transition-[bottom] duration-150 ease-out sm:gap-2.5"
+        style={{ bottom: bottomOffset }}
+        role="toolbar"
+        aria-label="コピー・貼り付け"
       >
-        <SiblingIcon />
-      </button>
+        <button
+          type="button"
+          onPointerDown={keepFocusOnPointerDown}
+          onClick={onCopyNode}
+          aria-label="ノードをコピー"
+          title="コピー (Ctrl+C)"
+          className="flex h-[48px] w-[48px] sm:h-[52px] sm:w-[52px] items-center justify-center rounded-[15px] sm:rounded-[16px] border border-[#DCE6DF] dark:border-[#2A3832] bg-white/95 dark:bg-[#1E2824]/95 text-[#17211D] dark:text-[#E6EEE9] shadow-[0_6px_20px_rgba(23,33,29,0.10)] dark:shadow-[0_6px_20px_rgba(0,0,0,0.38)] backdrop-blur-md transition-transform duration-150 active:scale-95 hover:bg-[#F7FAF8] dark:hover:bg-[#25322D] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C96A3B]"
+        >
+          <Copy className="h-[20px] w-[20px] sm:h-[21px] sm:w-[21px]" strokeWidth={2} />
+        </button>
 
-      {/* 子ノード作成 */}
-      <button
-        type="button"
-        disabled={!canAddChild}
-        onPointerDown={keepFocusOnPointerDown}
-        onClick={onAddChild}
-        aria-label="子ノードを追加"
-        title="子ノードを追加"
-        className="flex h-[52px] w-[52px] items-center justify-center rounded-[16px] bg-[#1B6B54] dark:bg-[#7AD7B6] text-white dark:text-[#0B261E] shadow-[0_8px_22px_rgba(27,107,84,0.28)] dark:shadow-[0_8px_22px_rgba(0,0,0,0.45)] transition-transform duration-150 active:scale-95 disabled:opacity-35 disabled:shadow-none disabled:active:scale-100 hover:brightness-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C96A3B]"
-      >
-        <ChildIcon />
-      </button>
+        <button
+          type="button"
+          disabled={!canAddChild}
+          onPointerDown={keepFocusOnPointerDown}
+          onClick={onPasteNode}
+          aria-label="ノードを貼り付け"
+          title="子ノードとして貼り付け (Ctrl+V)"
+          className={`flex h-[48px] w-[48px] sm:h-[52px] sm:w-[52px] items-center justify-center rounded-[15px] sm:rounded-[16px] border shadow-[0_6px_20px_rgba(23,33,29,0.10)] dark:shadow-[0_6px_20px_rgba(0,0,0,0.38)] backdrop-blur-md transition-transform duration-150 active:scale-95 disabled:opacity-35 disabled:shadow-none disabled:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C96A3B] ${
+            hasClipboard
+              ? 'border-[#1B6B54]/45 dark:border-[#7AD7B6]/50 bg-[#EDF6F2]/95 dark:bg-[#1A352C]/95 text-[#1B6B54] dark:text-[#7AD7B6]'
+              : 'border-[#DCE6DF] dark:border-[#2A3832] bg-white/95 dark:bg-[#1E2824]/95 text-[#17211D] dark:text-[#E6EEE9] hover:bg-[#F7FAF8] dark:hover:bg-[#25322D]'
+          }`}
+        >
+          <ClipboardPaste className="h-[20px] w-[20px] sm:h-[21px] sm:w-[21px]" strokeWidth={2} />
+        </button>
+      </div>
 
-      {/* ノード消去 */}
-      <button
-        type="button"
-        disabled={!canDelete}
-        onPointerDown={keepFocusOnPointerDown}
-        onClick={onDelete}
-        aria-label="ノードを削除"
-        title="ノードを削除"
-        className="flex h-[52px] w-[52px] items-center justify-center rounded-[16px] border border-[#F5C7C4] dark:border-[#5D2A2A] bg-[#FDECEC]/95 dark:bg-[#3B1A1A]/95 text-[#B42318] dark:text-[#F9A8A1] shadow-[0_6px_20px_rgba(180,35,24,0.12)] dark:shadow-[0_6px_20px_rgba(0,0,0,0.38)] backdrop-blur-md transition-transform duration-150 active:scale-95 disabled:opacity-30 disabled:shadow-none disabled:active:scale-100 hover:brightness-97 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C96A3B]"
+      {/* Bottom-right core node actions */}
+      <div
+        className="fixed right-4 z-30 flex items-center gap-2 transition-[bottom] duration-150 ease-out sm:gap-2.5"
+        style={{ bottom: bottomOffset }}
+        role="toolbar"
+        aria-label="ノード操作"
       >
-        <Trash2 className="h-[22px] w-[22px]" strokeWidth={2} />
-      </button>
-    </div>
+        {/* ウェブリンク・DOI 設定 */}
+        <button
+          type="button"
+          onPointerDown={keepFocusOnPointerDown}
+          onClick={onEditLink}
+          aria-label={hasLink ? 'リンクを編集' : 'リンクを追加'}
+          title={hasLink ? 'リンクを編集 (Ctrl+K)' : 'URL・DOIリンクを追加 (Ctrl+K)'}
+          className={`flex h-[48px] w-[48px] sm:h-[52px] sm:w-[52px] items-center justify-center rounded-[15px] sm:rounded-[16px] border shadow-[0_6px_20px_rgba(23,33,29,0.10)] dark:shadow-[0_6px_20px_rgba(0,0,0,0.38)] backdrop-blur-md transition-transform duration-150 active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C96A3B] ${
+            hasLink
+              ? 'border-[#1B6B54]/45 dark:border-[#7AD7B6]/50 bg-[#EDF6F2]/95 dark:bg-[#1A352C]/95 text-[#1B6B54] dark:text-[#7AD7B6]'
+              : 'border-[#DCE6DF] dark:border-[#2A3832] bg-white/95 dark:bg-[#1E2824]/95 text-[#17211D] dark:text-[#E6EEE9] hover:bg-[#F7FAF8] dark:hover:bg-[#25322D]'
+          }`}
+        >
+          <Link2 className="h-[20px] w-[20px] sm:h-[22px] sm:w-[22px]" strokeWidth={2} />
+        </button>
+
+        {/* 同階層ノード作成 */}
+        <button
+          type="button"
+          disabled={!canAddSibling}
+          onPointerDown={keepFocusOnPointerDown}
+          onClick={onAddSibling}
+          aria-label="同階層ノードを追加"
+          title="同階層ノードを追加"
+          className="flex h-[48px] w-[48px] sm:h-[52px] sm:w-[52px] items-center justify-center rounded-[15px] sm:rounded-[16px] border border-[#DCE6DF] dark:border-[#2A3832] bg-white/95 dark:bg-[#1E2824]/95 text-[#1B6B54] dark:text-[#7AD7B6] shadow-[0_6px_20px_rgba(23,33,29,0.10)] dark:shadow-[0_6px_20px_rgba(0,0,0,0.38)] backdrop-blur-md transition-transform duration-150 active:scale-95 disabled:opacity-35 disabled:shadow-none disabled:active:scale-100 hover:bg-[#F7FAF8] dark:hover:bg-[#25322D] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C96A3B]"
+        >
+          <SiblingIcon />
+        </button>
+
+        {/* 子ノード作成 */}
+        <button
+          type="button"
+          disabled={!canAddChild}
+          onPointerDown={keepFocusOnPointerDown}
+          onClick={onAddChild}
+          aria-label="子ノードを追加"
+          title="子ノードを追加"
+          className="flex h-[48px] w-[48px] sm:h-[52px] sm:w-[52px] items-center justify-center rounded-[15px] sm:rounded-[16px] bg-[#1B6B54] dark:bg-[#7AD7B6] text-white dark:text-[#0B261E] shadow-[0_8px_22px_rgba(27,107,84,0.28)] dark:shadow-[0_8px_22px_rgba(0,0,0,0.45)] transition-transform duration-150 active:scale-95 disabled:opacity-35 disabled:shadow-none disabled:active:scale-100 hover:brightness-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C96A3B]"
+        >
+          <ChildIcon />
+        </button>
+
+        {/* ノード消去 */}
+        <button
+          type="button"
+          disabled={!canDelete}
+          onPointerDown={keepFocusOnPointerDown}
+          onClick={onDelete}
+          aria-label="ノードを削除"
+          title="ノードを削除"
+          className="flex h-[48px] w-[48px] sm:h-[52px] sm:w-[52px] items-center justify-center rounded-[15px] sm:rounded-[16px] border border-[#F5C7C4] dark:border-[#5D2A2A] bg-[#FDECEC]/95 dark:bg-[#3B1A1A]/95 text-[#B42318] dark:text-[#F9A8A1] shadow-[0_6px_20px_rgba(180,35,24,0.12)] dark:shadow-[0_6px_20px_rgba(0,0,0,0.38)] backdrop-blur-md transition-transform duration-150 active:scale-95 disabled:opacity-30 disabled:shadow-none disabled:active:scale-100 hover:brightness-97 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C96A3B]"
+        >
+          <Trash2 className="h-[20px] w-[20px] sm:h-[22px] sm:w-[22px]" strokeWidth={2} />
+        </button>
+      </div>
+    </>
   );
 };

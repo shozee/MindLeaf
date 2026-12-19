@@ -8,6 +8,7 @@ import {
   type MindNode,
 } from '../types/mindmap';
 import { generateNodeId } from './mindMapTree';
+import { extractMarkdownNodeLink, normalizeNodeLink } from './nodeLink';
 import type { MarkdownImportResult } from './markdownImport';
 
 export type ImportFormat = 'OPML' | 'MARKDOWN';
@@ -20,6 +21,7 @@ interface RawParsedNode {
   nodeId: string;
   parentId: string;
   text: string;
+  url?: string;
 }
 
 function stripFilenameExtension(filename?: string): string {
@@ -86,20 +88,31 @@ function getDirectOutlineChildren(el: Element): Element[] {
   );
 }
 
-function extractOutlineText(el: Element, fallback: string): string {
-  const textAttr = el.getAttribute('text');
-  if (textAttr && textAttr.trim().length > 0) {
-    return cleanNodeText(textAttr, fallback);
+function extractOutlineContent(
+  el: Element,
+  fallback: string
+): { text: string; url?: string } {
+  const attrUrl =
+    normalizeNodeLink(el.getAttribute('url')) ??
+    normalizeNodeLink(el.getAttribute('htmlUrl')) ??
+    undefined;
+
+  const rawText =
+    el.getAttribute('text')?.trim() ||
+    el.getAttribute('title')?.trim() ||
+    el.getAttribute('_note')?.trim() ||
+    '';
+
+  if (!rawText) {
+    return { text: fallback, ...(attrUrl ? { url: attrUrl } : {}) };
   }
-  const titleAttr = el.getAttribute('title');
-  if (titleAttr && titleAttr.trim().length > 0) {
-    return cleanNodeText(titleAttr, fallback);
-  }
-  const noteAttr = el.getAttribute('_note');
-  if (noteAttr && noteAttr.trim().length > 0) {
-    return cleanNodeText(noteAttr, fallback);
-  }
-  return fallback;
+
+  const parsed = extractMarkdownNodeLink(rawText);
+  const url = attrUrl ?? parsed.url;
+  return {
+    text: cleanNodeText(parsed.text, fallback),
+    ...(url ? { url } : {}),
+  };
 }
 
 export function parseOpmlToMindMap(
@@ -129,10 +142,12 @@ export function parseOpmlToMindMap(
     const childOutlines = getDirectOutlineChildren(parentEl);
     for (const childEl of childOutlines) {
       const nodeId = generateNodeId();
+      const content = extractOutlineContent(childEl, DEFAULT_CHILD_TEXT);
       rawNodes.push({
         nodeId,
         parentId,
-        text: extractOutlineText(childEl, DEFAULT_CHILD_TEXT),
+        text: content.text,
+        ...(content.url ? { url: content.url } : {}),
       });
       collectChildren(childEl, nodeId);
     }
@@ -141,10 +156,12 @@ export function parseOpmlToMindMap(
   if (topOutlines.length === 1) {
     // Single top-level <outline> becomes the root node directly (standard MindMap OPML)
     const rootOutline = topOutlines[0];
+    const rootContent = extractOutlineContent(rootOutline, fallbackRootTitle);
     rawNodes.push({
       nodeId: rootId,
       parentId: '',
-      text: extractOutlineText(rootOutline, fallbackRootTitle),
+      text: rootContent.text,
+      ...(rootContent.url ? { url: rootContent.url } : {}),
     });
     collectChildren(rootOutline, rootId);
   } else {
@@ -156,10 +173,12 @@ export function parseOpmlToMindMap(
     });
     for (const outline of topOutlines) {
       const nodeId = generateNodeId();
+      const content = extractOutlineContent(outline, DEFAULT_CHILD_TEXT);
       rawNodes.push({
         nodeId,
         parentId: rootId,
-        text: extractOutlineText(outline, DEFAULT_CHILD_TEXT),
+        text: content.text,
+        ...(content.url ? { url: content.url } : {}),
       });
       collectChildren(outline, nodeId);
     }
@@ -190,6 +209,7 @@ export function parseOpmlToMindMap(
       text: cleanNodeText(boundedRaw[0].text, fallbackRootTitle),
       orderIndex: 0,
       colorIndex: 0,
+      ...(boundedRaw[0].url ? { url: boundedRaw[0].url } : {}),
     },
   ];
 
@@ -204,6 +224,7 @@ export function parseOpmlToMindMap(
         text: child.text,
         orderIndex: idx,
         colorIndex,
+        ...(child.url ? { url: child.url } : {}),
       });
       assignSubtree(child.nodeId, colorIndex);
     });
