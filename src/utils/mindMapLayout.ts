@@ -5,7 +5,7 @@ import {
   type LayoutNode,
   type MindNode,
 } from '../types/mindmap';
-import { stripInlineEmphasisMarkers } from './nodeTextFormatting';
+import { parseInlineEmphasis, stripInlineEmphasisMarkers } from './nodeTextFormatting';
 
 export const LEVEL_HORIZONTAL_GAP = 54;
 export const SIBLING_VERTICAL_GAP = 14;
@@ -195,6 +195,209 @@ function measureNodeBox(
   return { width, height };
 }
 
+function measureRichLineWidth(
+  rawLine: string,
+  fontSize: number,
+  fontWeight: number,
+  fontFamily: string
+): number {
+  if (!rawLine) return 0;
+  const normalFont = `${fontWeight} ${fontSize}px ${fontFamily}`;
+  if (!rawLine.includes('*') && !rawLine.includes('=')) {
+    return measureTextLineWidth(rawLine, normalFont);
+  }
+  const boldFont = `${Math.max(700, fontWeight)} ${fontSize}px ${fontFamily}`;
+  const segments = parseInlineEmphasis(rawLine);
+  let total = 0;
+  for (const seg of segments) {
+    if (!seg.text) continue;
+    if (seg.emphasized) {
+      total += measureTextLineWidth(seg.text, boldFont) + 8;
+    } else {
+      total += measureTextLineWidth(seg.text, normalFont);
+    }
+  }
+  return total;
+}
+
+function tokenizeForWrap(text: string): string[] {
+  const tokens: string[] = [];
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (/[A-Za-z0-9._:/?&#%+-]/.test(ch)) {
+      let j = i + 1;
+      while (j < text.length && /[A-Za-z0-9._:/?&#%+-]/.test(text[j])) {
+        j++;
+      }
+      tokens.push(text.slice(i, j));
+      i = j;
+    } else {
+      tokens.push(ch);
+      i++;
+    }
+  }
+  return tokens;
+}
+
+function measureWrappedText(
+  rawText: string,
+  fontSize: number,
+  fontWeight: number,
+  fontFamily: string,
+  maxContentWidth: number
+): { longestLine: number; totalLines: number } {
+  const safeMax = Math.max(24, maxContentWidth);
+  const wrapLimit = safeMax * 0.96;
+  const normalFont = `${fontWeight} ${fontSize}px ${fontFamily}`;
+  const boldFont = `${Math.max(700, fontWeight)} ${fontSize}px ${fontFamily}`;
+  const rawLines = rawText.split('\n');
+
+  let totalLines = 0;
+  let longestLine = 0;
+
+  for (const rawLine of rawLines) {
+    if (!rawLine) {
+      totalLines += 1;
+      continue;
+    }
+
+    const fullWidth = measureRichLineWidth(rawLine, fontSize, fontWeight, fontFamily);
+    if (fullWidth <= safeMax) {
+      totalLines += 1;
+      longestLine = Math.max(longestLine, fullWidth);
+      continue;
+    }
+
+    const segments = parseInlineEmphasis(rawLine);
+    let currentLineWidth = 0;
+    let lineCountForParagraph = 1;
+
+    for (const seg of segments) {
+      const segFont = seg.emphasized ? boldFont : normalFont;
+      const segPad = seg.emphasized ? 8 : 0;
+      const tokens = tokenizeForWrap(seg.text);
+      let addedPad = false;
+
+      for (const token of tokens) {
+        const extra = !addedPad ? segPad : 0;
+        const tokenWidth = measureTextLineWidth(token, segFont) + extra;
+        addedPad = true;
+
+        if (currentLineWidth === 0) {
+          if (tokenWidth <= wrapLimit) {
+            currentLineWidth = tokenWidth;
+          } else {
+            for (const ch of token) {
+              const chW = measureTextLineWidth(ch, segFont);
+              if (currentLineWidth > 0 && currentLineWidth + chW > wrapLimit) {
+                lineCountForParagraph += 1;
+                currentLineWidth = chW;
+              } else {
+                currentLineWidth += chW;
+              }
+            }
+          }
+        } else if (currentLineWidth + tokenWidth <= wrapLimit) {
+          currentLineWidth += tokenWidth;
+        } else {
+          if (token.trim().length === 0) {
+            continue;
+          }
+          lineCountForParagraph += 1;
+          if (tokenWidth <= wrapLimit) {
+            currentLineWidth = tokenWidth;
+          } else {
+            currentLineWidth = 0;
+            for (const ch of token) {
+              const chW = measureTextLineWidth(ch, segFont);
+              if (currentLineWidth > 0 && currentLineWidth + chW > wrapLimit) {
+                lineCountForParagraph += 1;
+                currentLineWidth = chW;
+              } else {
+                currentLineWidth += chW;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    totalLines += lineCountForParagraph;
+    longestLine = safeMax;
+  }
+
+  return {
+    longestLine,
+    totalLines: Math.max(1, totalLines),
+  };
+}
+
+function measureRadialNodeBox(
+  text: string,
+  depth: number,
+  hasLink = false
+): { width: number; height: number } {
+  const displayText = text.length > 0 ? text : ' ';
+  const fontFamily = '"Noto Sans JP", "Plus Jakarta Sans", sans-serif';
+  const linkReserve = hasLink ? LINK_ICON_RESERVE : 0;
+  // Reserve full 2px border on all sides so selecting/editing never changes text wrap
+  const borderTotal = 4;
+
+  if (depth === 0) {
+    const fontSize = 16;
+    const fontWeight = 700;
+    const maxW = 460;
+    const padX = 24;
+    const padY = 10;
+    const lineHeight = 24;
+    const maxContentWidth = maxW - padX * 2 - borderTotal - linkReserve;
+    const { longestLine, totalLines } = measureWrappedText(
+      displayText,
+      fontSize,
+      fontWeight,
+      fontFamily,
+      maxContentWidth
+    );
+    const effectivePadY = totalLines > 1 ? padY + 2 : padY;
+    return {
+      width: Math.max(
+        120,
+        Math.min(maxW, Math.ceil(longestLine + padX * 2 + borderTotal + linkReserve + 10))
+      ),
+      height: Math.max(48, totalLines * lineHeight + effectivePadY * 2 + borderTotal),
+    };
+  }
+
+  const isDepth1 = depth === 1;
+  const fontSize = isDepth1 ? 14 : 13;
+  const fontWeight = isDepth1 ? 600 : 500;
+  const lineHeight = isDepth1 ? 20 : 18;
+  const padX = isDepth1 ? 14 : 12;
+  const padY = isDepth1 ? 6 : 5;
+  const minW = isDepth1 ? 58 : 48;
+  // Keep radial pills on a single clean horizontal line as much as possible before wrapping
+  const maxW = isDepth1 ? 420 : 380;
+  const maxContentWidth = maxW - padX * 2 - borderTotal - linkReserve;
+
+  const { longestLine, totalLines } = measureWrappedText(
+    displayText,
+    fontSize,
+    fontWeight,
+    fontFamily,
+    maxContentWidth
+  );
+  const effectivePadY = totalLines > 1 ? padY + 2 : padY;
+
+  return {
+    width: Math.max(
+      minW,
+      Math.min(maxW, Math.ceil(longestLine + padX * 2 + borderTotal + linkReserve + 10))
+    ),
+    height: totalLines * lineHeight + effectivePadY * 2 + borderTotal,
+  };
+}
+
 interface MeasureTree {
   node: MindNode;
   depth: number;
@@ -288,22 +491,155 @@ function layoutSubtree(
   }
 }
 
+function buildRadialNeuronBranchPath(
+  parent: LayoutNode,
+  child: LayoutNode,
+  grandParent?: LayoutNode
+): string {
+  const p0x = parent.x + parent.width / 2;
+  const p0y = parent.y + parent.height / 2;
+  const p3x = child.x + child.width / 2;
+  const p3y = child.y + child.height / 2;
+
+  const vx = p3x - p0x;
+  const vy = p3y - p0y;
+  const dist = Math.hypot(vx, vy);
+  if (dist < 1e-3) return '';
+
+  const ux = vx / dist;
+  const uy = vy / dist;
+  const px = -uy;
+  const py = ux;
+
+  let p1x: number;
+  let p1y: number;
+  let p2x: number;
+  let p2y: number;
+  let wStart: number;
+  let wEnd: number;
+
+  if (parent.depth === 0) {
+    // Primary neuron trunk emerging from central hub with gentle organic sweep
+    wStart = 9.4;
+    wEnd = 2.4;
+    const bowSign = ux * uy >= 0 ? 1 : -1;
+    p1x = p0x + ux * (dist * 0.36) + px * (dist * 0.12 * bowSign);
+    p1y = p0y + uy * (dist * 0.36) + py * (dist * 0.12 * bowSign);
+    p2x = p3x - ux * (dist * 0.34) - px * (dist * 0.05 * bowSign);
+    p2y = p3y - uy * (dist * 0.34) - py * (dist * 0.05 * bowSign);
+  } else {
+    // Organic dendrite curve: leaves parent along parent's incoming flow vector,
+    // then gracefully arcs into the child pill
+    if (child.depth === 2) {
+      wStart = 2.5;
+      wEnd = 1.5;
+    } else if (child.depth === 3) {
+      wStart = 1.65;
+      wEnd = 1.25;
+    } else {
+      wStart = 1.3;
+      wEnd = 1.05;
+    }
+
+    let flowX = p0x;
+    let flowY = p0y;
+    if (grandParent) {
+      flowX = p0x - (grandParent.x + grandParent.width / 2);
+      flowY = p0y - (grandParent.y + grandParent.height / 2);
+    }
+    const flowLen = Math.hypot(flowX, flowY);
+    const fx = flowLen > 1e-3 ? flowX / flowLen : ux;
+    const fy = flowLen > 1e-3 ? flowY / flowLen : uy;
+
+    const cross = fx * uy - fy * ux;
+    const straightBias = Math.abs(cross) < 0.16 ? (cross >= 0 ? 1 : -1) * dist * 0.075 : 0;
+
+    p1x = p0x + fx * (dist * 0.38) + px * straightBias;
+    p1y = p0y + fy * (dist * 0.38) + py * straightBias;
+    p2x = p3x - ux * (dist * 0.3) - px * (straightBias * 0.45);
+    p2y = p3y - uy * (dist * 0.3) - py * (straightBias * 0.45);
+  }
+
+  const rStart = wStart / 2;
+  const rEnd = wEnd / 2;
+  const SAMPLES = 20;
+  const leftPoints: Array<[number, number]> = [];
+  const rightPoints: Array<[number, number]> = [];
+
+  for (let i = 0; i <= SAMPLES; i++) {
+    const t = i / SAMPLES;
+    const mt = 1 - t;
+
+    const x =
+      mt * mt * mt * p0x +
+      3 * mt * mt * t * p1x +
+      3 * mt * t * t * p2x +
+      t * t * t * p3x;
+    const y =
+      mt * mt * mt * p0y +
+      3 * mt * mt * t * p1y +
+      3 * mt * t * t * p2y +
+      t * t * t * p3y;
+
+    const tx =
+      3 * mt * mt * (p1x - p0x) +
+      6 * mt * t * (p2x - p1x) +
+      3 * t * t * (p3x - p2x);
+    const ty =
+      3 * mt * mt * (p1y - p0y) +
+      6 * mt * t * (p2y - p1y) +
+      3 * t * t * (p3y - p2y);
+
+    const len = Math.hypot(tx, ty);
+    let nx = px;
+    let ny = py;
+    if (len > 1e-4) {
+      nx = -ty / len;
+      ny = tx / len;
+    }
+
+    // Smooth ease-out taper from root/parent to child pill
+    const ease = t * (1.35 - 0.35 * t);
+    const r = rStart + (rEnd - rStart) * ease;
+
+    leftPoints.push([x + nx * r, y + ny * r]);
+    rightPoints.push([x - nx * r, y - ny * r]);
+  }
+
+  const fmt = (n: number) => n.toFixed(1);
+  const parts: string[] = [];
+  parts.push(`M ${fmt(leftPoints[0][0])} ${fmt(leftPoints[0][1])}`);
+  for (let i = 1; i < leftPoints.length; i++) {
+    parts.push(`L ${fmt(leftPoints[i][0])} ${fmt(leftPoints[i][1])}`);
+  }
+  const lastL = leftPoints[leftPoints.length - 1];
+  const lastR = rightPoints[rightPoints.length - 1];
+  parts.push(`A ${fmt(rEnd)} ${fmt(rEnd)} 0 0 1 ${fmt(lastR[0])} ${fmt(lastR[1])}`);
+  for (let i = rightPoints.length - 2; i >= 0; i--) {
+    parts.push(`L ${fmt(rightPoints[i][0])} ${fmt(rightPoints[i][1])}`);
+  }
+  parts.push(
+    `A ${fmt(rStart)} ${fmt(rStart)} 0 0 1 ${fmt(leftPoints[0][0])} ${fmt(leftPoints[0][1])} Z`
+  );
+  // Keep reference to lastL used cleanly (path ends at lastL before arc)
+  void lastL;
+  return parts.join(' ');
+}
+
 export function buildBranchPath(
   parent: LayoutNode,
   child: LayoutNode,
   isLeaf = false,
-  layoutMode: LayoutMode = 'BALANCED'
+  layoutMode: LayoutMode = 'BALANCED',
+  grandParent?: LayoutNode
 ): string {
-  const isRadialRootEdge = layoutMode === 'RADIAL' && parent.depth === 0;
-  const startX =
-    parent.depth === 0
-      ? isRadialRootEdge
-        ? parent.x + parent.width / 2
-        : child.side === 'LEFT'
-          ? parent.x + 12
-          : parent.x + parent.width - 12
-      : parent.anchorOutX;
-  const startY = parent.depth === 0 ? parent.y + parent.height / 2 : parent.lineY;
+  if (layoutMode === 'RADIAL') {
+    return buildRadialNeuronBranchPath(parent, child, grandParent);
+  }
+
+  const isRootEdge = parent.depth === 0;
+  const startX = isRootEdge ? parent.x + parent.width / 2 : parent.anchorOutX;
+  const startY = isRootEdge ? parent.y + parent.height / 2 : parent.lineY;
 
   const endCurveX = child.anchorInX;
   const endCurveY = child.lineY;
@@ -332,7 +668,7 @@ export function buildBranchPath(
   let p2x: number;
   let p2y: number;
 
-  if (isRadialRootEdge) {
+  if (isRootEdge) {
     // Launch radially out of the central root hub along the spoke direction, then glide
     // horizontally into the depth-1 node underline with zero kink.
     const absDx = Math.abs(dx);
@@ -350,7 +686,7 @@ export function buildBranchPath(
   const p3x = endCurveX;
   const p3y = endCurveY;
 
-  const SAMPLES = isRadialRootEdge ? 20 : 16;
+  const SAMPLES = isRootEdge ? 20 : 16;
   const topPoints: Array<[number, number]> = [];
   const bottomPoints: Array<[number, number]> = [];
 
@@ -763,6 +1099,370 @@ export function rebalanceDepth1Sides(nodes: MindNode[], rootNodeId: string): Min
   });
 }
 
+interface RadialTree {
+  node: MindNode;
+  depth: number;
+  width: number;
+  height: number;
+  leafWeight: number;
+  children: RadialTree[];
+}
+
+function buildRadialMeasureTree(
+  nodes: MindNode[],
+  node: MindNode,
+  depth: number,
+  visited: Set<string>
+): RadialTree {
+  visited.add(node.nodeId);
+  const box = measureRadialNodeBox(node.text, depth, Boolean(node.url));
+  const rawChildren = getOrderedChildren(nodes, node.nodeId).filter((c) => !visited.has(c.nodeId));
+  const children = rawChildren.map((child) =>
+    buildRadialMeasureTree(nodes, child, depth + 1, visited)
+  );
+
+  const leafWeight =
+    children.length === 0
+      ? 1 +
+        Math.min(0.85, box.width / 280) +
+        Math.min(0.45, Math.max(0, box.height - 36) / 60)
+      : Math.max(1.25, children.reduce((acc, c) => acc + c.leafWeight, 0));
+
+  return {
+    node,
+    depth,
+    width: box.width,
+    height: box.height,
+    leafWeight,
+    children,
+  };
+}
+
+function computeRadialNeuronLayout(nodes: MindNode[], root: MindNode): ComputedLayout {
+  const visited = new Set<string>();
+  const tree = buildRadialMeasureTree(nodes, root, 0, visited);
+
+  interface PlacedRadial {
+    node: MindNode;
+    depth: number;
+    width: number;
+    height: number;
+    cx: number;
+    cy: number;
+    parentIdx: number;
+    minParentDist: number;
+    idealParentDist: number;
+  }
+
+  const placed: PlacedRadial[] = [];
+  const rootIdx = 0;
+  placed.push({
+    node: tree.node,
+    depth: 0,
+    width: tree.width,
+    height: tree.height,
+    cx: 0,
+    cy: 0,
+    parentIdx: -1,
+    minParentDist: 0,
+    idealParentDist: 0,
+  });
+
+  const edgeClearance = (w: number, h: number, angle: number): number =>
+    Math.hypot((w / 2) * Math.cos(angle), (h / 2) * Math.sin(angle));
+
+  const placeChildren = (
+    parentTree: RadialTree,
+    parentIdx: number,
+    parentAngle: number,
+    wedgeStart: number,
+    wedgeEnd: number
+  ) => {
+    const children = parentTree.children;
+    const m = children.length;
+    if (m === 0) return;
+
+    const parent = placed[parentIdx];
+    const weights = children.map((c) => Math.pow(c.leafWeight, 0.85));
+    const totalWeight = weights.reduce((a, b) => a + b, 0) || 1;
+
+    if (parentTree.depth === 0) {
+      // Depth-1 branches radiate around the full 360° circle
+      const rx1 = parent.width / 2 + 136 + Math.min(90, Math.max(0, m - 4) * 16);
+      const ry1 = parent.height / 2 + 128 + Math.min(90, Math.max(0, m - 4) * 16);
+
+      const spans = weights.map((w) => (w / totalWeight) * Math.PI * 2);
+      // Place branch 0 cleanly at top (-PI/2) when >= 3 branches, or horizontally when 1-2 branches
+      let cursor =
+        m === 1
+          ? -spans[0] / 2
+          : m === 2
+            ? -spans[0] / 2
+            : -Math.PI / 2 - spans[0] / 2;
+
+      for (let i = 0; i < m; i++) {
+        const child = children[i];
+        const span = spans[i];
+        const angle =
+          m === 1 ? 0 : m === 2 ? (i === 0 ? 0 : Math.PI) : cursor + span / 2;
+
+        const rBase = Math.hypot(rx1 * Math.cos(angle), ry1 * Math.sin(angle));
+        const extraCrowd = child.children.length >= 4 ? 26 : 0;
+        const dist = rBase + extraCrowd;
+        const cx = Math.cos(angle) * dist;
+        const cy = Math.sin(angle) * dist;
+        const minDist =
+          edgeClearance(parent.width, parent.height, angle) +
+          edgeClearance(child.width, child.height, angle) +
+          48;
+
+        const childIdx = placed.length;
+        placed.push({
+          node: child.node,
+          depth: child.depth,
+          width: child.width,
+          height: child.height,
+          cx,
+          cy,
+          parentIdx,
+          minParentDist: minDist,
+          idealParentDist: dist,
+        });
+
+        const childWedgeStart = m <= 2 ? angle - Math.PI * 0.46 : cursor;
+        const childWedgeEnd = m <= 2 ? angle + Math.PI * 0.46 : cursor + span;
+        placeChildren(child, childIdx, angle, childWedgeStart, childWedgeEnd);
+        cursor += span;
+      }
+      return;
+    }
+
+    // Depth 2+ branches fan radially outward from their parent's outward direction
+    const allocatedSpan = Math.max(0.35, wedgeEnd - wedgeStart);
+    const desiredSpread =
+      m === 1
+        ? 0
+        : Math.min(
+            Math.PI * 1.24,
+            Math.max(allocatedSpan * 1.18, Math.min(Math.PI * 1.12, (m - 1) * 0.44))
+          );
+
+    const fanStart = parentAngle - desiredSpread / 2;
+    let cursor = fanStart;
+
+    for (let i = 0; i < m; i++) {
+      const child = children[i];
+      const frac = weights[i] / totalWeight;
+      const subSpan = m === 1 ? allocatedSpan : desiredSpread * frac;
+      const angle = m === 1 ? parentAngle : cursor + subSpan / 2;
+
+      const pEdge = edgeClearance(parent.width, parent.height, angle);
+      const cEdge = edgeClearance(child.width, child.height, angle);
+      const baseGap = child.depth === 2 ? 68 : 56;
+      const crowdPush = m >= 5 ? Math.min(44, (m - 4) * 9) : 0;
+      const stagger = m >= 4 && i % 2 === 1 ? 26 : 0;
+      const dist = pEdge + cEdge + baseGap + crowdPush + stagger;
+
+      const cx = parent.cx + Math.cos(angle) * dist;
+      const cy = parent.cy + Math.sin(angle) * dist;
+      const minDist = pEdge + cEdge + 26;
+
+      const childIdx = placed.length;
+      placed.push({
+        node: child.node,
+        depth: child.depth,
+        width: child.width,
+        height: child.height,
+        cx,
+        cy,
+        parentIdx,
+        minParentDist: minDist,
+        idealParentDist: dist,
+      });
+
+      placeChildren(child, childIdx, angle, cursor, cursor + subSpan);
+      cursor += subSpan;
+    }
+  };
+
+  placeChildren(tree, rootIdx, 0, 0, Math.PI * 2);
+
+  // Deterministic pairwise AABB collision relaxation so rounded pill boxes NEVER overlap
+  const padX = 12;
+  const padY = 10;
+  const count = placed.length;
+
+  for (let iter = 0; iter < 64; iter++) {
+    let anyOverlap = false;
+
+    for (let i = 0; i < count; i++) {
+      const a = placed[i];
+      for (let j = i + 1; j < count; j++) {
+        const b = placed[j];
+        const dx = b.cx - a.cx;
+        const dy = b.cy - a.cy;
+        const reqX = (a.width + b.width) / 2 + padX;
+        const reqY = (a.height + b.height) / 2 + padY;
+        const ox = reqX - Math.abs(dx);
+        const oy = reqY - Math.abs(dy);
+
+        if (ox > 0 && oy > 0) {
+          anyOverlap = true;
+          let pushX = 0;
+          let pushY = 0;
+
+          if (ox < oy * 1.15) {
+            const signX =
+              Math.abs(dx) > 0.1
+                ? Math.sign(dx)
+                : b.cx + a.cx >= 0
+                  ? 1
+                  : -1;
+            pushX = signX * (ox + 1.5);
+          } else {
+            const signY =
+              Math.abs(dy) > 0.1
+                ? Math.sign(dy)
+                : b.cy + a.cy >= 0
+                  ? 1
+                  : -1;
+            pushY = signY * (oy + 1.5);
+          }
+
+          if (i === 0) {
+            // Root stays anchored at (0, 0)
+            b.cx += pushX;
+            b.cy += pushY;
+          } else if (a.depth < b.depth) {
+            a.cx -= pushX * 0.25;
+            a.cy -= pushY * 0.25;
+            b.cx += pushX * 0.75;
+            b.cy += pushY * 0.75;
+          } else if (b.depth < a.depth) {
+            a.cx -= pushX * 0.75;
+            a.cy -= pushY * 0.75;
+            b.cx += pushX * 0.25;
+            b.cy += pushY * 0.25;
+          } else {
+            a.cx -= pushX * 0.5;
+            a.cy -= pushY * 0.5;
+            b.cx += pushX * 0.5;
+            b.cy += pushY * 0.5;
+          }
+        }
+      }
+    }
+
+    // Keep children safely outside their parent & softly cohesive during early passes
+    for (let i = 1; i < count; i++) {
+      const n = placed[i];
+      const p = placed[n.parentIdx];
+      const vx = n.cx - p.cx;
+      const vy = n.cy - p.cy;
+      const d = Math.hypot(vx, vy);
+
+      if (d < n.minParentDist) {
+        const ux = d > 1e-3 ? vx / d : Math.cos(i);
+        const uy = d > 1e-3 ? vy / d : Math.sin(i);
+        n.cx = p.cx + ux * n.minParentDist;
+        n.cy = p.cy + uy * n.minParentDist;
+      } else if (iter < 26 && d > n.idealParentDist * 1.45) {
+        const pull = (d - n.idealParentDist * 1.45) * 0.08;
+        n.cx -= (vx / d) * pull;
+        n.cy -= (vy / d) * pull;
+      }
+
+      // Keep depth 2+ nodes radially outside their parent's distance from the origin
+      if (n.depth >= 2 && iter < 36) {
+        const pOriginD = Math.hypot(p.cx, p.cy);
+        const nOriginD = Math.hypot(n.cx, n.cy);
+        const minOriginD = pOriginD + 22;
+        if (nOriginD < minOriginD && nOriginD > 1e-3) {
+          const scale = minOriginD / nOriginD;
+          n.cx *= scale;
+          n.cy *= scale;
+        }
+      }
+    }
+
+    if (!anyOverlap && iter >= 8) break;
+  }
+
+  const nodeMap = new Map<string, LayoutNode>();
+  for (const item of placed) {
+    const x = item.cx - item.width / 2;
+    const y = item.cy - item.height / 2;
+    const side: BranchSide = item.depth === 0 ? 'CENTER' : item.cx < 0 ? 'LEFT' : 'RIGHT';
+    nodeMap.set(item.node.nodeId, {
+      node: item.node,
+      depth: item.depth,
+      side,
+      x,
+      y,
+      width: item.width,
+      height: item.height,
+      lineY: item.cy,
+      anchorInX: item.cx,
+      anchorOutX: item.cx,
+      colorIndex: item.node.colorIndex,
+    });
+  }
+
+  const layoutNodes = Array.from(nodeMap.values());
+  const parentIdsWithChildren = new Set<string>();
+  for (const ln of layoutNodes) {
+    if (ln.node.parentId) parentIdsWithChildren.add(ln.node.parentId);
+  }
+
+  const edges: LayoutEdge[] = [];
+  for (const layoutNode of layoutNodes) {
+    if (layoutNode.depth === 0 || !layoutNode.node.parentId) continue;
+    const parent = nodeMap.get(layoutNode.node.parentId);
+    if (!parent) continue;
+    const grandParent = parent.node.parentId ? nodeMap.get(parent.node.parentId) : undefined;
+    const isLeaf = !parentIdsWithChildren.has(layoutNode.node.nodeId);
+    edges.push({
+      id: `${parent.node.nodeId}->${layoutNode.node.nodeId}`,
+      parentId: parent.node.nodeId,
+      childId: layoutNode.node.nodeId,
+      depth: layoutNode.depth,
+      colorIndex: layoutNode.colorIndex,
+      path: buildBranchPath(parent, layoutNode, isLeaf, 'RADIAL', grandParent),
+    });
+  }
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const ln of layoutNodes) {
+    minX = Math.min(minX, ln.x);
+    minY = Math.min(minY, ln.y);
+    maxX = Math.max(maxX, ln.x + ln.width);
+    maxY = Math.max(maxY, ln.y + ln.height);
+  }
+  if (!Number.isFinite(minX)) {
+    minX = -100;
+    minY = -50;
+    maxX = 100;
+    maxY = 50;
+  }
+
+  return {
+    nodes: layoutNodes,
+    nodeMap,
+    edges,
+    bounds: {
+      minX,
+      minY,
+      maxX,
+      maxY,
+      width: Math.max(1, maxX - minX),
+      height: Math.max(1, maxY - minY),
+    },
+  };
+}
+
 export interface ComputedLayout {
   nodes: LayoutNode[];
   nodeMap: Map<string, LayoutNode>;
@@ -783,6 +1483,10 @@ export function computeMindMapLayout(
       edges: [],
       bounds: { minX: -100, minY: -50, maxX: 100, maxY: 50, width: 200, height: 100 },
     };
+  }
+
+  if (layoutMode === 'RADIAL') {
+    return computeRadialNeuronLayout(nodes, root);
   }
 
   const visited = new Set<string>();
@@ -809,43 +1513,21 @@ export function computeMindMapLayout(
 
   const depth1Gap = SIBLING_VERTICAL_GAP + DEPTH1_EXTRA_VERTICAL_GAP;
 
-  let rightBranches: MeasureTree[] = [];
-  let leftBranches: MeasureTree[] = [];
+  const rightBranches: MeasureTree[] = [];
+  const leftBranches: MeasureTree[] = [];
 
-  if (layoutMode === 'RIGHT') {
-    rightBranches = tree.children;
-  } else {
-    // BALANCED: keep pinned depth-1 branches stable while optimally balancing unpinned
-    // branches by actual vertical subtree height
-    const sideMap = partitionDepth1Branches(tree.children, true);
-    for (const child of tree.children) {
-      if (sideMap.get(child.node.nodeId) === 'LEFT') {
-        leftBranches.push(child);
-      } else {
-        rightBranches.push(child);
-      }
+  // Keep pinned depth-1 branches stable while optimally balancing unpinned
+  // branches by actual vertical subtree height
+  const sideMap = partitionDepth1Branches(tree.children, true);
+  for (const child of tree.children) {
+    if (sideMap.get(child.node.nodeId) === 'LEFT') {
+      leftBranches.push(child);
+    } else {
+      rightBranches.push(child);
     }
   }
 
-  const layoutSideGroup = (branches: MeasureTree[], side: 'RIGHT' | 'LEFT') => {
-    if (branches.length === 0) return;
-    const totalHeight =
-      branches.reduce((acc, b) => acc + b.subtreeHeight, 0) +
-      depth1Gap * Math.max(0, branches.length - 1);
-    let cursorY = -totalHeight / 2;
-    const startX =
-      side === 'RIGHT'
-        ? rootX + tree.width + LEVEL_HORIZONTAL_GAP
-        : rootX - LEVEL_HORIZONTAL_GAP;
-
-    for (const branch of branches) {
-      const centerY = cursorY + branch.subtreeHeight / 2;
-      layoutSubtree(branch, side, startX, centerY, nodeMap);
-      cursorY += branch.subtreeHeight + depth1Gap;
-    }
-  };
-
-  const layoutRadialSideGroup = (branches: MeasureTree[], side: 'RIGHT' | 'LEFT') => {
+  const layoutBalancedSideGroup = (branches: MeasureTree[], side: 'RIGHT' | 'LEFT') => {
     const k = branches.length;
     if (k === 0) return;
 
@@ -853,7 +1535,7 @@ export function computeMindMapLayout(
     const sumHeights = branches.reduce((acc, b) => acc + b.subtreeHeight, 0);
     const naturalHeight = sumHeights + baseGap * Math.max(0, k - 1);
 
-    // Ensure shallow radial maps still fan out smoothly above & below the central hub
+    // Ensure shallow maps still fan out smoothly above & below the central hub
     const minRadialSpan = k <= 1 ? 0 : Math.min(540, (k - 1) * 96 + 72);
     const gap =
       k > 1 && naturalHeight < minRadialSpan
@@ -888,13 +1570,8 @@ export function computeMindMapLayout(
     }
   };
 
-  if (layoutMode === 'RADIAL') {
-    layoutRadialSideGroup(rightBranches, 'RIGHT');
-    layoutRadialSideGroup(leftBranches, 'LEFT');
-  } else {
-    layoutSideGroup(rightBranches, 'RIGHT');
-    layoutSideGroup(leftBranches, 'LEFT');
-  }
+  layoutBalancedSideGroup(rightBranches, 'RIGHT');
+  layoutBalancedSideGroup(leftBranches, 'LEFT');
 
   const layoutNodes = Array.from(nodeMap.values());
   const parentIdsWithChildren = new Set<string>();

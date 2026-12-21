@@ -666,6 +666,9 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
         if (ln.depth === 0 || !ln.node.parentId) continue;
         const parent = animatedNodeMap.get(ln.node.parentId);
         if (!parent) continue;
+        const grandParent = parent.node.parentId
+          ? animatedNodeMap.get(parent.node.parentId)
+          : undefined;
         const isLeaf = !parentIdsWithChildren.has(ln.node.nodeId);
         list.push({
           id: `${parent.node.nodeId}->${ln.node.nodeId}`,
@@ -673,7 +676,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
           childId: ln.node.nodeId,
           depth: ln.depth,
           colorIndex: ln.colorIndex,
-          path: buildBranchPath(parent, ln, isLeaf, layoutMode),
+          path: buildBranchPath(parent, ln, isLeaf, layoutMode, grandParent),
         });
       }
       return list;
@@ -1323,13 +1326,16 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
       }
 
       // CHILD drop target: dashed Bezier connection curve from target to ghost cursor
-      const startX =
-        target.depth === 0
+      const isRadialMode = layoutMode === 'RADIAL';
+      const startX = isRadialMode
+        ? target.x + target.width / 2
+        : target.depth === 0
           ? dragState.worldX < target.x + target.width / 2
             ? target.x + 12
             : target.x + target.width - 12
           : target.anchorOutX;
-      const startY = target.depth === 0 ? target.y + target.height / 2 : target.lineY;
+      const startY =
+        isRadialMode || target.depth === 0 ? target.y + target.height / 2 : target.lineY;
       const endX = dragState.worldX;
       const endY = dragState.worldY;
       const dx = endX - startX;
@@ -1342,7 +1348,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
             y={target.y - 4}
             width={target.width + 8}
             height={target.height + 8}
-            rx={target.depth === 0 ? 30 : 12}
+            rx={target.depth === 0 ? 28 : isRadialMode ? 20 : 12}
             fill="none"
             stroke={accentSecondary}
             strokeWidth={2.5}
@@ -1410,6 +1416,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
           {/* Interactive MindMap Nodes */}
           {animatedNodes.map((ln) => {
             const isRoot = ln.depth === 0;
+            const isRadial = layoutMode === 'RADIAL';
             const isSelected = ln.node.nodeId === selectedNodeId;
             const isEditing = ln.node.nodeId === editingNodeId;
             const isDragged = draggedSubtreeIds.has(ln.node.nodeId);
@@ -1421,6 +1428,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
             const safeLinkUrl = isSafeHttpUrl(ln.node.url) ? ln.node.url : null;
 
             if (isRoot) {
+              const rootBorderColor = isDark ? '#7AD7B6' : '#1B6B54';
               return (
                 <div
                   key={ln.node.nodeId}
@@ -1430,23 +1438,50 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
                     left: ln.x,
                     top: ln.y,
                     width: ln.width,
-                    height: ln.height,
-                    boxShadow: isSelected || isEditing
-                      ? `0 0 0 3px ${accentSecondary}, 0 10px 28px rgba(27, 107, 84, 0.28)`
-                      : isDark
-                        ? '0 10px 26px rgba(0, 0, 0, 0.45)'
-                        : '0 10px 26px rgba(27, 107, 84, 0.24)',
+                    ...(isRadial && !isEditing
+                      ? { minHeight: ln.height }
+                      : { height: ln.height }),
+                    ...(isRadial
+                      ? {
+                          backgroundColor: isDark ? '#19211E' : '#FFFFFF',
+                          border: `2px solid ${rootBorderColor}`,
+                          boxShadow:
+                            isSelected || isEditing
+                              ? `0 0 0 3px ${accentSecondary}, 0 8px 24px rgba(27, 107, 84, 0.22)`
+                              : isDark
+                                ? '0 8px 22px rgba(0, 0, 0, 0.42)'
+                                : '0 6px 20px rgba(23, 33, 29, 0.10)',
+                        }
+                      : {
+                          boxShadow:
+                            isSelected || isEditing
+                              ? `0 0 0 3px ${accentSecondary}, 0 10px 28px rgba(27, 107, 84, 0.28)`
+                              : isDark
+                                ? '0 10px 26px rgba(0, 0, 0, 0.45)'
+                                : '0 10px 26px rgba(27, 107, 84, 0.24)',
+                        }),
                   }}
-                  className="flex cursor-pointer items-center justify-center rounded-[26px] bg-[#1B6B54] dark:bg-[#7AD7B6] px-6 py-3 text-white dark:text-[#0B261E] transition-shadow duration-150"
+                  className={
+                    isRadial
+                      ? 'flex cursor-pointer items-center justify-center rounded-[24px] px-6 py-2.5 text-[#17211D] dark:text-[#E6EEE9] transition-shadow duration-150'
+                      : 'flex cursor-pointer items-center justify-center rounded-[26px] bg-[#1B6B54] dark:bg-[#7AD7B6] px-6 py-3 text-white dark:text-[#0B261E] transition-shadow duration-150'
+                  }
                 >
                   {!isEditing && (
                     <div className="flex w-full items-center justify-center gap-1.5">
                       <div
                         className={`min-w-0 break-words text-center text-[16px] font-bold leading-[24px] whitespace-pre-wrap ${
-                          safeLinkUrl ? 'underline decoration-white/55 dark:decoration-[#0B261E]/55 underline-offset-2' : ''
+                          safeLinkUrl
+                            ? isRadial
+                              ? 'underline decoration-[#1B6B54]/45 dark:decoration-[#7AD7B6]/50 underline-offset-2'
+                              : 'underline decoration-white/55 dark:decoration-[#0B261E]/55 underline-offset-2'
+                            : ''
                         }`}
                       >
-                        <FormattedNodeText text={ln.node.text || DEFAULT_ROOT_TEXT} isRoot />
+                        <FormattedNodeText
+                          text={ln.node.text || DEFAULT_ROOT_TEXT}
+                          isRoot={!isRadial}
+                        />
                       </div>
                       {safeLinkUrl && (
                         <a
@@ -1457,7 +1492,11 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
                           onClick={(e) => e.stopPropagation()}
                           title={safeLinkUrl}
                           aria-label={`${stripInlineEmphasisMarkers(ln.node.text || DEFAULT_ROOT_TEXT)} のリンクを開く`}
-                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-white/90 dark:text-[#0B261E]/90 transition-colors hover:bg-white/20 dark:hover:bg-black/10"
+                          className={
+                            isRadial
+                              ? 'inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[#1B6B54] dark:text-[#7AD7B6] transition-colors hover:bg-[#1B6B54]/14 dark:hover:bg-[#7AD7B6]/18'
+                              : 'inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-white/90 dark:text-[#0B261E]/90 transition-colors hover:bg-white/20 dark:hover:bg-black/10'
+                          }
                         >
                           <ExternalLink className="h-3.5 w-3.5" />
                         </a>
@@ -1473,7 +1512,11 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
                       initialText={computedLayout.nodeMap.get(ln.node.nodeId)?.node.text ?? ln.node.text}
                       cursorMode={editCursorMode}
                       ariaLabel="メインテーマを編集"
-                      className="h-full w-full resize-none overflow-hidden bg-transparent text-center text-[16px] font-bold leading-[24px] text-white dark:text-[#0B261E] outline-none placeholder:text-white/60 dark:placeholder:text-[#0B261E]/60"
+                      className={
+                        isRadial
+                          ? 'h-full w-full resize-none overflow-hidden bg-transparent text-center text-[16px] font-bold leading-[24px] text-[#17211D] dark:text-[#E6EEE9] outline-none placeholder:text-[#5A6B63]/60 dark:placeholder:text-[#94A89E]/60'
+                          : 'h-full w-full resize-none overflow-hidden bg-transparent text-center text-[16px] font-bold leading-[24px] text-white dark:text-[#0B261E] outline-none placeholder:text-white/60 dark:placeholder:text-[#0B261E]/60'
+                      }
                       onStartOverwriteEditing={onStartOverwriteEditing}
                       onChangeText={onChangeNodeText}
                       onCommit={onCommitEditing}
@@ -1487,7 +1530,97 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
               );
             }
 
-            // Branch node (depth >= 1): borderless label hugging closely right above its organic underline
+            if (isRadial) {
+              // Radial neuron mode: crisp opaque rounded pill box with branch-colored border
+              const radialFontSize =
+                ln.depth === 1
+                  ? 'text-[14px] font-semibold leading-[20px]'
+                  : 'text-[13px] font-medium leading-[18px]';
+              const radialPadding = ln.depth === 1 ? 'px-3.5 py-1.5' : 'px-3 py-1';
+              const borderWidth = isSelected || isEditing ? 2 : ln.depth === 1 ? 1.5 : 1.25;
+
+              return (
+                <div
+                  key={ln.node.nodeId}
+                  onPointerDown={(e) => handleNodePointerDown(e, ln)}
+                  style={{
+                    position: 'absolute',
+                    left: ln.x,
+                    top: ln.y,
+                    width: ln.width,
+                    ...(isEditing ? { height: ln.height } : { minHeight: ln.height }),
+                    opacity: isDragged ? 0.3 : 1,
+                  }}
+                  className="cursor-pointer transition-opacity duration-150"
+                >
+                  <div
+                    style={{
+                      backgroundColor: isDark ? '#19211E' : '#FFFFFF',
+                      border: `${borderWidth}px solid ${branchColor}`,
+                      ...(isEditing ? undefined : { minHeight: ln.height }),
+                      boxShadow:
+                        isSelected || isEditing
+                          ? `0 0 0 3px ${branchColor}33, 0 4px 14px rgba(23, 33, 29, 0.12)`
+                          : isDark
+                            ? '0 2px 8px rgba(0, 0, 0, 0.28)'
+                            : '0 2px 8px rgba(23, 33, 29, 0.05)',
+                    }}
+                    className={`relative flex w-full items-center justify-center rounded-[18px] ${
+                      isEditing ? 'h-full' : ''
+                    } ${radialPadding} text-[#17211D] dark:text-[#E6EEE9] transition-shadow duration-150`}
+                  >
+                    {!isEditing && (
+                      <div className="flex w-full items-center justify-center gap-1">
+                        <div
+                          className={`min-w-0 flex-1 break-words text-center whitespace-pre-wrap ${radialFontSize} ${
+                            safeLinkUrl
+                              ? 'text-[#145542] dark:text-[#8EE0C2] underline decoration-[#1B6B54]/40 dark:decoration-[#7AD7B6]/45 underline-offset-2'
+                              : ''
+                          }`}
+                        >
+                          <FormattedNodeText text={ln.node.text || DEFAULT_CHILD_TEXT} />
+                        </div>
+                        {safeLinkUrl && (
+                          <a
+                            href={safeLinkUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => e.stopPropagation()}
+                            title={safeLinkUrl}
+                            aria-label={`${stripInlineEmphasisMarkers(ln.node.text || DEFAULT_CHILD_TEXT)} のリンクを開く`}
+                            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[#1B6B54] dark:text-[#7AD7B6] transition-colors hover:bg-[#1B6B54]/14 dark:hover:bg-[#7AD7B6]/18"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          </a>
+                        )}
+                      </div>
+                    )}
+                    {(isSelected || isEditing) && (
+                      <InlineNodeEditor
+                        key={ln.node.nodeId}
+                        nodeId={ln.node.nodeId}
+                        isEditing={isEditing}
+                        standbyFocusable={standbyFocusable}
+                        initialText={computedLayout.nodeMap.get(ln.node.nodeId)?.node.text ?? ln.node.text}
+                        cursorMode={editCursorMode}
+                        ariaLabel="トピックを編集"
+                        className={`h-full w-full resize-none overflow-hidden bg-transparent text-center outline-none ${radialFontSize} text-[#17211D] dark:text-[#E6EEE9]`}
+                        onStartOverwriteEditing={onStartOverwriteEditing}
+                        onChangeText={onChangeNodeText}
+                        onCommit={onCommitEditing}
+                        onCommitAndAddChild={onCommitAndAddChild}
+                        onCommitAndAddSibling={onCommitAndAddSibling}
+                        onCommitAndNavigate={onCommitAndNavigate}
+                        onDeleteEmptyNode={onDeleteEmptyNode}
+                      />
+                    )}
+                  </div>
+                </div>
+              );
+            }
+
+            // Branch node (depth >= 1) in BALANCED mode: borderless label hugging closely right above its organic underline
             const metrics = getBranchBoxMetrics(ln.depth);
             const fontSize =
               ln.depth === 1

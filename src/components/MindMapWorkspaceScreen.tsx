@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom';
 import {
   FileText,
-  GitFork,
   Home,
   Maximize2,
   Undo2,
@@ -63,11 +62,11 @@ const BalancedLayoutIcon: React.FC<{ className?: string }> = ({ className }) => 
     aria-hidden="true"
     className={className}
   >
-    <circle cx="4" cy="12" r="2.2" />
-    <circle cx="12" cy="12" r="2.6" />
-    <circle cx="20" cy="12" r="2.2" />
-    <line x1="6.2" y1="12" x2="9.4" y2="12" />
-    <line x1="14.6" y1="12" x2="17.8" y2="12" />
+    <circle cx="12" cy="12" r="2.8" />
+    <circle cx="4.5" cy="12" r="2.2" />
+    <circle cx="19.5" cy="12" r="2.2" />
+    <line x1="6.7" y1="12" x2="9.2" y2="12" />
+    <line x1="14.8" y1="12" x2="17.3" y2="12" />
   </svg>
 );
 
@@ -885,33 +884,21 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
   );
 
   const handleToggleLayoutMode = useCallback(() => {
-    const nextMode: LayoutMode =
-      localLayoutMode === 'RADIAL'
-        ? 'BALANCED'
-        : localLayoutMode === 'BALANCED'
-          ? 'RIGHT'
-          : 'RADIAL';
+    const nextMode: LayoutMode = localLayoutMode === 'BALANCED' ? 'RADIAL' : 'BALANCED';
     const nextNodes =
-      nextMode === 'BALANCED' || nextMode === 'RADIAL'
+      nextMode === 'BALANCED'
         ? rebalanceDepth1Sides(localNodes, activeMap.rootNodeId)
         : localNodes;
+
     pushUndo({
       nodes: localNodes,
       layoutMode: localLayoutMode,
       selectedNodeId,
     });
-    if (nextNodes !== localNodes) {
-      setLocalNodes(nextNodes);
-    }
+    setLocalNodes(nextNodes);
     setLocalLayoutMode(nextMode);
     schedulePersist(nextNodes, nextMode, true);
-    showSnackbar(
-      nextMode === 'BALANCED'
-        ? '左右バランス配置に切替'
-        : nextMode === 'RADIAL'
-          ? '放射状レイアウトに切替'
-          : '右展開ツリーに切替'
-    );
+    showSnackbar(nextMode === 'RADIAL' ? '放射状モードに切替' : '左右バランス配置に切替');
     requestAnimationFrame(() => canvasRef.current?.fitToScreen(true));
   }, [
     activeMap.rootNodeId,
@@ -964,7 +951,7 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
     showSnackbar('操作を元に戻しました');
   }, [schedulePersist, showSnackbar, undoStack]);
 
-  // Shared spatial lookup for arrow-key navigation (supports RIGHT and BALANCED modes)
+  // Shared spatial lookup for arrow-key navigation (supports BALANCED and 360° RADIAL modes)
   const findArrowTargetNodeId = useCallback(
     (
       nodesToSearch: MindNode[],
@@ -974,6 +961,53 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
       const layout = computeMindMapLayout(nodesToSearch, activeMap.rootNodeId, localLayoutMode);
       const cur = layout.nodeMap.get(fromNodeId);
       if (!cur) return null;
+
+      if (localLayoutMode === 'RADIAL') {
+        const curCenterX = cur.x + cur.width / 2;
+        const curCenterY = cur.y + cur.height / 2;
+        const vx = direction === 'RIGHT' ? 1 : direction === 'LEFT' ? -1 : 0;
+        const vy = direction === 'DOWN' ? 1 : direction === 'UP' ? -1 : 0;
+
+        const pickBestInCone = (
+          candidates: typeof layout.nodes,
+          minCos: number
+        ): (typeof layout.nodes)[number] | null => {
+          let best: (typeof layout.nodes)[number] | null = null;
+          let bestScore = Infinity;
+          for (const item of candidates) {
+            if (item.node.nodeId === cur.node.nodeId) continue;
+            const dx = item.x + item.width / 2 - curCenterX;
+            const dy = item.y + item.height / 2 - curCenterY;
+            const dist = Math.hypot(dx, dy);
+            if (dist < 1) continue;
+            const proj = dx * vx + dy * vy;
+            if (proj <= 2) continue;
+            const cos = proj / dist;
+            if (cos < minCos) continue;
+            const score = dist * (1 + 1.35 * (1 - cos));
+            if (score < bestScore) {
+              bestScore = score;
+              best = item;
+            }
+          }
+          return best;
+        };
+
+        // Prefer direct graph neighbors (parent, children, siblings) in the chosen direction first
+        const directNeighbors = layout.nodes.filter(
+          (n) =>
+            n.node.nodeId !== cur.node.nodeId &&
+            (n.node.nodeId === cur.node.parentId ||
+              n.node.parentId === cur.node.nodeId ||
+              (cur.depth > 0 && n.node.parentId === cur.node.parentId))
+        );
+
+        const target =
+          pickBestInCone(directNeighbors, 0.38) ??
+          pickBestInCone(layout.nodes, 0.45) ??
+          pickBestInCone(layout.nodes, 0.05);
+        return target ? target.node.nodeId : null;
+      }
 
       const curCenterY = cur.y + cur.height / 2;
       const pickClosestByY = (candidates: typeof layout.nodes) => {
@@ -1328,12 +1362,7 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
     [localNodes, selectedNodeId]
   );
   const showOnboardingHint = localNodes.length <= 1 && !hasEditedInSession && !editingNodeId;
-  const layoutLabel =
-    localLayoutMode === 'BALANCED'
-      ? '左右バランス'
-      : localLayoutMode === 'RADIAL'
-        ? '放射状'
-        : '右展開ツリー';
+  const layoutLabel = localLayoutMode === 'RADIAL' ? '放射状' : '左右バランス';
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-white dark:bg-[#111614]">
@@ -1435,12 +1464,10 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
               title={`レイアウト切替（現在: ${layoutLabel}）`}
               className="flex h-10 w-10 items-center justify-center rounded-xl text-[#1B6B54] dark:text-[#7AD7B6] transition-colors hover:bg-[#F2F6F3] dark:hover:bg-[#24312C]"
             >
-              {localLayoutMode === 'BALANCED' ? (
-                <BalancedLayoutIcon className="h-[19px] w-[19px]" />
-              ) : localLayoutMode === 'RADIAL' ? (
+              {localLayoutMode === 'RADIAL' ? (
                 <RadialLayoutIcon className="h-[19px] w-[19px]" />
               ) : (
-                <GitFork className="h-[19px] w-[19px] rotate-90" />
+                <BalancedLayoutIcon className="h-[19px] w-[19px]" />
               )}
             </button>
 

@@ -1,10 +1,7 @@
-export type LayoutMode = 'RIGHT' | 'BALANCED' | 'RADIAL';
+export type LayoutMode = 'BALANCED' | 'RADIAL';
 
 export function normalizeLayoutMode(value: unknown): LayoutMode {
-  if (value === 'RIGHT' || value === 'RADIAL' || value === 'BALANCED') {
-    return value;
-  }
-  return 'RADIAL';
+  return value === 'RADIAL' ? 'RADIAL' : 'BALANCED';
 }
 
 export type MarkdownExportStyle = 'HEADINGS_AND_BULLETS' | 'BULLETS_ONLY';

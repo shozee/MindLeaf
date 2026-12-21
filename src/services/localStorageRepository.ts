@@ -105,7 +105,7 @@ function parseDate(value: unknown): Date | null {
 
 export function createLocalMap(
   initialTitle = DEFAULT_ROOT_TEXT,
-  layoutMode: LayoutMode = 'RADIAL'
+  layoutMode: LayoutMode = 'BALANCED'
 ): MindMapDocument {
   const cleanTitle = (initialTitle.trim() || DEFAULT_ROOT_TEXT).slice(0, MAX_TITLE_LENGTH);
   const now = new Date();
@@ -130,7 +130,7 @@ export function createLocalMap(
 
 export function createLocalMapWithNodes(
   nodes: MindNode[],
-  layoutMode: LayoutMode = 'RADIAL'
+  layoutMode: LayoutMode = 'BALANCED'
 ): MindMapDocument {
   const sanitized = sanitizeNodes(nodes, 'root');
   const title = deriveTitleFromNodes(sanitized, 'root');
