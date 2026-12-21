@@ -1,5 +1,6 @@
 import {
   DEFAULT_ROOT_TEXT,
+  normalizeLayoutMode,
   type LayoutMode,
   type LocalFileFormat,
   type MindMapDocument,
@@ -188,7 +189,7 @@ export async function readMapsFromOneDrive(options?: {
         cached.name === item.name
       ) {
         const savedPref = layoutPrefs[item.id] ?? layoutPrefs[item.name];
-        const preferredLayout: LayoutMode = savedPref === 'RIGHT' ? 'RIGHT' : 'BALANCED';
+        const preferredLayout: LayoutMode = normalizeLayoutMode(savedPref);
         return {
           ...cached.doc,
           layoutMode: preferredLayout,
@@ -210,7 +211,7 @@ export async function readMapsFromOneDrive(options?: {
           ? new Date(item.lastModifiedDateTime)
           : createdAt;
         const savedPref = layoutPrefs[item.id] ?? layoutPrefs[item.name];
-        const layoutMode: LayoutMode = savedPref === 'RIGHT' ? 'RIGHT' : 'BALANCED';
+        const layoutMode: LayoutMode = normalizeLayoutMode(savedPref);
 
         const doc: MindMapDocument = {
           id: makeOneDriveMapId(item.id),

@@ -5,7 +5,6 @@ import {
   GitFork,
   Home,
   Maximize2,
-  Network,
   Undo2,
 } from 'lucide-react';
 import {
@@ -37,7 +36,8 @@ import {
   saveNodeClipboard,
 } from '../utils/mindMapClipboard';
 import { extractMarkdownNodeLink } from '../utils/nodeLink';
-import { computeMindMapLayout } from '../utils/mindMapLayout';
+import { toggleWholeTextEmphasis } from '../utils/nodeTextFormatting';
+import { computeMindMapLayout, rebalanceDepth1Sides } from '../utils/mindMapLayout';
 import { useVisualViewportKeyboard } from '../hooks/useVisualViewportKeyboard';
 import type { ThemeMode } from '../hooks/useTheme';
 import {
@@ -51,6 +51,48 @@ import { MapListSheet } from './MapListSheet';
 import { MarkdownExportSheet, type MarkdownSheetTab } from './MarkdownExportSheet';
 import type { IncomingSharePayload } from '../hooks/useIncomingShare';
 import type { OneDriveAccount } from '../services/oneDriveAuth';
+
+const BalancedLayoutIcon: React.FC<{ className?: string }> = ({ className }) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    className={className}
+  >
+    <circle cx="4" cy="12" r="2.2" />
+    <circle cx="12" cy="12" r="2.6" />
+    <circle cx="20" cy="12" r="2.2" />
+    <line x1="6.2" y1="12" x2="9.4" y2="12" />
+    <line x1="14.6" y1="12" x2="17.8" y2="12" />
+  </svg>
+);
+
+const RadialLayoutIcon: React.FC<{ className?: string }> = ({ className }) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    className={className}
+  >
+    <circle cx="12" cy="12" r="2.6" />
+    <circle cx="5" cy="5" r="2.1" />
+    <circle cx="19" cy="5" r="2.1" />
+    <circle cx="5" cy="19" r="2.1" />
+    <circle cx="19" cy="19" r="2.1" />
+    <line x1="6.5" y1="6.5" x2="10.15" y2="10.15" />
+    <line x1="17.5" y1="6.5" x2="13.85" y2="10.15" />
+    <line x1="6.5" y1="17.5" x2="10.15" y2="13.85" />
+    <line x1="17.5" y1="17.5" x2="13.85" y2="13.85" />
+  </svg>
+);
 
 interface MindMapWorkspaceScreenProps {
   maps: MindMapDocument[];
@@ -806,6 +848,23 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
     showSnackbar,
   ]);
 
+  const handleToggleEmphasis = useCallback(() => {
+    const target = localNodes.find((n) => n.nodeId === selectedNodeId);
+    if (!target) return;
+    const nextText = toggleWholeTextEmphasis(target.text);
+    if (nextText === target.text) return;
+
+    pushUndo({
+      nodes: localNodes,
+      layoutMode: localLayoutMode,
+      selectedNodeId,
+    });
+    setHasEditedInSession(true);
+    const nextNodes = updateNodeText(localNodes, selectedNodeId, nextText);
+    setLocalNodes(nextNodes);
+    schedulePersist(nextNodes, localLayoutMode, true);
+  }, [localLayoutMode, localNodes, pushUndo, schedulePersist, selectedNodeId]);
+
   const handleMoveNode = useCallback(
     (draggedNodeId: string, dropTarget: DropTarget) => {
       const snapshot: HistorySnapshot = {
@@ -826,17 +885,43 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
   );
 
   const handleToggleLayoutMode = useCallback(() => {
-    const nextMode: LayoutMode = localLayoutMode === 'RIGHT' ? 'BALANCED' : 'RIGHT';
+    const nextMode: LayoutMode =
+      localLayoutMode === 'RADIAL'
+        ? 'BALANCED'
+        : localLayoutMode === 'BALANCED'
+          ? 'RIGHT'
+          : 'RADIAL';
+    const nextNodes =
+      nextMode === 'BALANCED' || nextMode === 'RADIAL'
+        ? rebalanceDepth1Sides(localNodes, activeMap.rootNodeId)
+        : localNodes;
     pushUndo({
       nodes: localNodes,
       layoutMode: localLayoutMode,
       selectedNodeId,
     });
+    if (nextNodes !== localNodes) {
+      setLocalNodes(nextNodes);
+    }
     setLocalLayoutMode(nextMode);
-    schedulePersist(localNodes, nextMode, true);
-    showSnackbar(nextMode === 'BALANCED' ? '左右バランス配置に切替' : '右展開ツリーに切替');
+    schedulePersist(nextNodes, nextMode, true);
+    showSnackbar(
+      nextMode === 'BALANCED'
+        ? '左右バランス配置に切替'
+        : nextMode === 'RADIAL'
+          ? '放射状レイアウトに切替'
+          : '右展開ツリーに切替'
+    );
     requestAnimationFrame(() => canvasRef.current?.fitToScreen(true));
-  }, [localLayoutMode, localNodes, pushUndo, schedulePersist, selectedNodeId, showSnackbar]);
+  }, [
+    activeMap.rootNodeId,
+    localLayoutMode,
+    localNodes,
+    pushUndo,
+    schedulePersist,
+    selectedNodeId,
+    showSnackbar,
+  ]);
 
   const handleImportReplaceCurrent = useCallback(
     (importedNodes: MindNode[]) => {
@@ -1102,6 +1187,14 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
         return;
       }
 
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b' && !e.shiftKey) {
+        if (!editingNodeId && !isFormControl) {
+          e.preventDefault();
+          handleToggleEmphasis();
+        }
+        return;
+      }
+
       if (editingNodeId || isFormControl) return;
 
       // Clear focus from toolbar buttons when driving the canvas via keyboard
@@ -1218,6 +1311,7 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
     handleCopyNode,
     handleCutNode,
     handleDeleteSelected,
+    handleToggleEmphasis,
     handleOpenLinkDialog,
     handlePasteWithExternalText,
     handleStartEditing,
@@ -1234,7 +1328,12 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
     [localNodes, selectedNodeId]
   );
   const showOnboardingHint = localNodes.length <= 1 && !hasEditedInSession && !editingNodeId;
-  const layoutLabel = localLayoutMode === 'BALANCED' ? '左右バランス' : '右展開ツリー';
+  const layoutLabel =
+    localLayoutMode === 'BALANCED'
+      ? '左右バランス'
+      : localLayoutMode === 'RADIAL'
+        ? '放射状'
+        : '右展開ツリー';
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-white dark:bg-[#111614]">
@@ -1337,7 +1436,9 @@ export const MindMapWorkspaceScreen: React.FC<MindMapWorkspaceScreenProps> = ({
               className="flex h-10 w-10 items-center justify-center rounded-xl text-[#1B6B54] dark:text-[#7AD7B6] transition-colors hover:bg-[#F2F6F3] dark:hover:bg-[#24312C]"
             >
               {localLayoutMode === 'BALANCED' ? (
-                <Network className="h-[19px] w-[19px]" />
+                <BalancedLayoutIcon className="h-[19px] w-[19px]" />
+              ) : localLayoutMode === 'RADIAL' ? (
+                <RadialLayoutIcon className="h-[19px] w-[19px]" />
               ) : (
                 <GitFork className="h-[19px] w-[19px] rotate-90" />
               )}

@@ -1,5 +1,6 @@
 import {
   DEFAULT_ROOT_TEXT,
+  normalizeLayoutMode,
   type LayoutMode,
   type LocalFileFormat,
   type MindMapDocument,
@@ -208,7 +209,7 @@ export async function readMapsFromDirectory(
       const sanitized = sanitizeNodes(parsed.nodes, 'root');
       const title = deriveTitleFromNodes(sanitized, 'root');
       const modified = new Date(file.lastModified || Date.now());
-      const layoutMode: LayoutMode = layoutPrefs[entry.name] === 'RIGHT' ? 'RIGHT' : 'BALANCED';
+      const layoutMode: LayoutMode = normalizeLayoutMode(layoutPrefs[entry.name]);
 
       maps.push({
         id: makeFileMapId(entry.name),

@@ -4,12 +4,14 @@ import {
   MAX_NODE_TEXT_LENGTH,
   MAX_NODES,
   MAX_TITLE_LENGTH,
+  normalizeLayoutMode,
   type LayoutMode,
   type LocalFileFormat,
   type MindMapDocument,
   type MindNode,
 } from '../types/mindmap';
 import { normalizeNodeLink } from '../utils/nodeLink';
+import { stripInlineEmphasisMarkers } from '../utils/nodeTextFormatting';
 
 const STORAGE_KEY = 'mindleaf_local_maps_v1';
 
@@ -67,7 +69,7 @@ export function sanitizeNodes(nodes: MindNode[], rootNodeId = 'root'): MindNode[
 
 export function deriveTitleFromNodes(nodes: MindNode[], rootNodeId = 'root'): string {
   const root = nodes.find((n) => n.nodeId === rootNodeId) ?? nodes[0];
-  const raw = (root?.text ?? '').replace(/\s+/g, ' ').trim();
+  const raw = stripInlineEmphasisMarkers(root?.text ?? '').replace(/\s+/g, ' ').trim();
   const safe = raw.length > 0 ? raw : DEFAULT_ROOT_TEXT;
   return safe.slice(0, MAX_TITLE_LENGTH);
 }
@@ -103,7 +105,7 @@ function parseDate(value: unknown): Date | null {
 
 export function createLocalMap(
   initialTitle = DEFAULT_ROOT_TEXT,
-  layoutMode: LayoutMode = 'BALANCED'
+  layoutMode: LayoutMode = 'RADIAL'
 ): MindMapDocument {
   const cleanTitle = (initialTitle.trim() || DEFAULT_ROOT_TEXT).slice(0, MAX_TITLE_LENGTH);
   const now = new Date();
@@ -128,7 +130,7 @@ export function createLocalMap(
 
 export function createLocalMapWithNodes(
   nodes: MindNode[],
-  layoutMode: LayoutMode = 'BALANCED'
+  layoutMode: LayoutMode = 'RADIAL'
 ): MindMapDocument {
   const sanitized = sanitizeNodes(nodes, 'root');
   const title = deriveTitleFromNodes(sanitized, 'root');
@@ -164,7 +166,7 @@ export function loadLocalMaps(): MindMapDocument[] {
         typeof item.rootNodeId === 'string' && item.rootNodeId ? item.rootNodeId : 'root';
       const rawNodes = Array.isArray(item.nodes) ? (item.nodes as MindNode[]) : [];
       const nodes = sanitizeNodes(rawNodes, rootNodeId);
-      const layoutMode: LayoutMode = item.layoutMode === 'RIGHT' ? 'RIGHT' : 'BALANCED';
+      const layoutMode: LayoutMode = normalizeLayoutMode(item.layoutMode);
       const title =
         typeof item.title === 'string' && item.title.trim().length > 0
           ? item.title.slice(0, MAX_TITLE_LENGTH)

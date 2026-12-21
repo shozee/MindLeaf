@@ -127,7 +127,7 @@ function MindLeafApp() {
         const created = await createMapInDirectory(
           handle,
           initialNodes,
-          'BALANCED',
+          'RADIAL',
           defaultFileFormat
         );
         folderMaps = [created];
@@ -225,7 +225,7 @@ function MindLeafApp() {
                 colorIndex: 0,
               },
             ],
-            'BALANCED',
+            'RADIAL',
             defaultFileFormat,
             []
           );
@@ -449,7 +449,7 @@ function MindLeafApp() {
           .filter((n): n is string => Boolean(n));
         const created = await createMapInOneDrive(
           initialNodes,
-          'BALANCED',
+          'RADIAL',
           defaultFileFormat,
           existingNames
         );
@@ -459,7 +459,7 @@ function MindLeafApp() {
         const created = await createMapInDirectory(
           dirHandleRef.current,
           initialNodes,
-          'BALANCED',
+          'RADIAL',
           defaultFileFormat
         );
         setMaps((prev) => [created, ...prev]);
@@ -540,7 +540,7 @@ function MindLeafApp() {
                   colorIndex: 0,
                 },
               ],
-              'BALANCED',
+              'RADIAL',
               defaultFileFormat,
               []
             );
@@ -567,7 +567,7 @@ function MindLeafApp() {
                   colorIndex: 0,
                 },
               ],
-              'BALANCED',
+              'RADIAL',
               defaultFileFormat
             );
             setMaps([created]);
@@ -803,7 +803,7 @@ function MindLeafApp() {
 
   const handleCreateMapFromNodesOnHome = useCallback(
     async (nodes: MindNode[]) => {
-      await handleCreateMapFromNodes(nodes, 'BALANCED');
+      await handleCreateMapFromNodes(nodes, 'RADIAL');
       setView('workspace');
     },
     [handleCreateMapFromNodes]

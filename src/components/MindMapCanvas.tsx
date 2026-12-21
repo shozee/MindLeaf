@@ -26,6 +26,32 @@ import {
 } from '../utils/mindMapLayout';
 import { canDropNode, getDescendantIds } from '../utils/mindMapTree';
 import { isSafeHttpUrl } from '../utils/nodeLink';
+import {
+  parseInlineEmphasis,
+  stripInlineEmphasisMarkers,
+  toggleEmphasisAroundSelection,
+} from '../utils/nodeTextFormatting';
+
+const FormattedNodeText: React.FC<{ text: string; isRoot?: boolean }> = ({
+  text,
+  isRoot = false,
+}) => {
+  const segments = parseInlineEmphasis(text);
+  const markerClass = isRoot ? 'ml-emphasis-marker-root' : 'ml-emphasis-marker';
+  return (
+    <>
+      {segments.map((seg, idx) =>
+        seg.emphasized ? (
+          <span key={idx} className={markerClass}>
+            {seg.text}
+          </span>
+        ) : (
+          <React.Fragment key={idx}>{seg.text}</React.Fragment>
+        )
+      )}
+    </>
+  );
+};
 
 export type NodeEditCursorMode = 'SELECT_ALL' | 'CARET_END';
 
@@ -414,7 +440,11 @@ const InlineNodeEditor: React.FC<InlineNodeEditorProps> = ({
           if (
             (e.metaKey || e.ctrlKey) &&
             !e.shiftKey &&
-            (lowerKey === 'z' || lowerKey === 'k' || lowerKey === 'c' || lowerKey === 'x')
+            (lowerKey === 'z' ||
+              lowerKey === 'k' ||
+              lowerKey === 'c' ||
+              lowerKey === 'x' ||
+              lowerKey === 'b')
           ) {
             e.preventDefault();
             return;
@@ -447,6 +477,29 @@ const InlineNodeEditor: React.FC<InlineNodeEditorProps> = ({
 
         // EDITING mode: prevent canvas/global hotkeys from intercepting while typing
         e.stopPropagation();
+
+        if (
+          (e.metaKey || e.ctrlKey) &&
+          !e.shiftKey &&
+          e.key.toLowerCase() === 'b' &&
+          !isImeActive
+        ) {
+          e.preventDefault();
+          const el = textareaRef.current;
+          if (el) {
+            const { nextValue, nextStart, nextEnd } = toggleEmphasisAroundSelection(
+              el.value,
+              el.selectionStart ?? el.value.length,
+              el.selectionEnd ?? el.value.length
+            );
+            if (nextValue !== el.value) {
+              el.value = nextValue;
+              el.setSelectionRange(nextStart, nextEnd);
+              onChangeText(nodeId, nextValue);
+            }
+          }
+          return;
+        }
 
         if (e.key === 'Tab') {
           if (isImeActive) return;
@@ -597,6 +650,10 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
     }, [animatedNodes]);
 
     const animatedEdges = useMemo(() => {
+      const parentIdsWithChildren = new Set<string>();
+      for (const ln of animatedNodes) {
+        if (ln.node.parentId) parentIdsWithChildren.add(ln.node.parentId);
+      }
       const list: Array<{
         id: string;
         parentId: string;
@@ -609,17 +666,18 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
         if (ln.depth === 0 || !ln.node.parentId) continue;
         const parent = animatedNodeMap.get(ln.node.parentId);
         if (!parent) continue;
+        const isLeaf = !parentIdsWithChildren.has(ln.node.nodeId);
         list.push({
           id: `${parent.node.nodeId}->${ln.node.nodeId}`,
           parentId: parent.node.nodeId,
           childId: ln.node.nodeId,
           depth: ln.depth,
           colorIndex: ln.colorIndex,
-          path: buildBranchPath(parent, ln),
+          path: buildBranchPath(parent, ln, isLeaf, layoutMode),
         });
       }
       return list;
-    }, [animatedNodes, animatedNodeMap]);
+    }, [animatedNodes, animatedNodeMap, layoutMode]);
 
     const draggedSubtreeIds = useMemo(() => {
       if (!dragState) return new Set<string>();
@@ -1388,7 +1446,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
                           safeLinkUrl ? 'underline decoration-white/55 dark:decoration-[#0B261E]/55 underline-offset-2' : ''
                         }`}
                       >
-                        {ln.node.text || DEFAULT_ROOT_TEXT}
+                        <FormattedNodeText text={ln.node.text || DEFAULT_ROOT_TEXT} isRoot />
                       </div>
                       {safeLinkUrl && (
                         <a
@@ -1398,7 +1456,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
                           onPointerDown={(e) => e.stopPropagation()}
                           onClick={(e) => e.stopPropagation()}
                           title={safeLinkUrl}
-                          aria-label={`${ln.node.text || DEFAULT_ROOT_TEXT} のリンクを開く`}
+                          aria-label={`${stripInlineEmphasisMarkers(ln.node.text || DEFAULT_ROOT_TEXT)} のリンクを開く`}
                           className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-white/90 dark:text-[#0B261E]/90 transition-colors hover:bg-white/20 dark:hover:bg-black/10"
                         >
                           <ExternalLink className="h-3.5 w-3.5" />
@@ -1472,7 +1530,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
                             : ''
                         }`}
                       >
-                        {ln.node.text || DEFAULT_CHILD_TEXT}
+                        <FormattedNodeText text={ln.node.text || DEFAULT_CHILD_TEXT} />
                       </div>
                       {safeLinkUrl && (
                         <a
@@ -1482,7 +1540,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
                           onPointerDown={(e) => e.stopPropagation()}
                           onClick={(e) => e.stopPropagation()}
                           title={safeLinkUrl}
-                          aria-label={`${ln.node.text || DEFAULT_CHILD_TEXT} のリンクを開く`}
+                          aria-label={`${stripInlineEmphasisMarkers(ln.node.text || DEFAULT_CHILD_TEXT)} のリンクを開く`}
                           className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[#1B6B54] dark:text-[#7AD7B6] transition-colors hover:bg-[#1B6B54]/14 dark:hover:bg-[#7AD7B6]/18"
                         >
                           <ExternalLink className="h-3.5 w-3.5" />
@@ -1527,7 +1585,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
             }}
           >
             <div className="max-w-[220px] truncate text-sm font-semibold text-[#17211D] dark:text-[#E6EEE9]">
-              {dragState.text}
+              {stripInlineEmphasisMarkers(dragState.text)}
             </div>
             <div
               className="mt-1 h-[3px] w-full rounded-full"

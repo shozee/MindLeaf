@@ -8,6 +8,10 @@ import {
 } from '../types/mindmap';
 import { normalizeNodeLink } from './nodeLink';
 import type { ClipboardNode } from './mindMapClipboard';
+import {
+  measureDepth1SideHeights,
+  resolveBalancedDepth1Sides,
+} from './mindMapLayout';
 
 export function generateNodeId(): string {
   const raw =
@@ -75,33 +79,7 @@ export function resolveDepth1Sides(
   nodes: MindNode[],
   rootNodeId: string
 ): Map<string, 'LEFT' | 'RIGHT'> {
-  const depth1 = getChildren(nodes, rootNodeId);
-  const sideMap = new Map<string, 'LEFT' | 'RIGHT'>();
-  let rightCount = 0;
-  let leftCount = 0;
-
-  for (const child of depth1) {
-    if (child.side === 'RIGHT') {
-      sideMap.set(child.nodeId, 'RIGHT');
-      rightCount += 1;
-    } else if (child.side === 'LEFT') {
-      sideMap.set(child.nodeId, 'LEFT');
-      leftCount += 1;
-    }
-  }
-
-  for (const child of depth1) {
-    if (sideMap.has(child.nodeId)) continue;
-    if (rightCount <= leftCount) {
-      sideMap.set(child.nodeId, 'RIGHT');
-      rightCount += 1;
-    } else {
-      sideMap.set(child.nodeId, 'LEFT');
-      leftCount += 1;
-    }
-  }
-
-  return sideMap;
+  return resolveBalancedDepth1Sides(nodes, rootNodeId, { respectPinned: true });
 }
 
 function pinDepth1Sides(
@@ -124,12 +102,18 @@ function pinDepth1Sides(
   return { nodes: pinned, sideMap };
 }
 
-function pickBalancedNewSide(sideMap: Map<string, 'LEFT' | 'RIGHT'>): 'LEFT' | 'RIGHT' {
-  let rightCount = 0;
-  let leftCount = 0;
-  for (const side of sideMap.values()) {
-    if (side === 'LEFT') leftCount += 1;
-    else rightCount += 1;
+function pickBalancedNewSide(
+  nodes: MindNode[],
+  rootNodeId: string,
+  sideMap: Map<string, 'LEFT' | 'RIGHT'>
+): 'LEFT' | 'RIGHT' {
+  const { leftHeight, rightHeight, leftCount, rightCount } = measureDepth1SideHeights(
+    nodes,
+    rootNodeId,
+    sideMap
+  );
+  if (Math.abs(rightHeight - leftHeight) > 0.5) {
+    return rightHeight < leftHeight ? 'RIGHT' : 'LEFT';
   }
   return rightCount <= leftCount ? 'RIGHT' : 'LEFT';
 }
@@ -157,7 +141,9 @@ export function addChildNode(
     text: DEFAULT_CHILD_TEXT,
     orderIndex: existingChildren.length,
     colorIndex,
-    ...(parentId === rootNodeId ? { side: pickBalancedNewSide(sideMap) } : {}),
+    ...(parentId === rootNodeId
+      ? { side: pickBalancedNewSide(pinnedNodes, rootNodeId, sideMap) }
+      : {}),
   };
 
   return {
@@ -325,7 +311,7 @@ export function moveNode(
     } else if (sideMap.has(draggedNodeId)) {
       newSide = sideMap.get(draggedNodeId);
     } else {
-      newSide = pickBalancedNewSide(sideMap);
+      newSide = pickBalancedNewSide(pinnedNodes, rootNodeId, sideMap);
     }
   }
 
@@ -396,12 +382,11 @@ export function pasteSubtreeNodes(
   const remainingCapacity = MAX_NODES - nodes.length;
   if (remainingCapacity <= 0) return null;
 
-  const { nodes: pinnedNodes, sideMap } = pinDepth1Sides(nodes, rootNodeId);
+  const { nodes: pinnedNodes } = pinDepth1Sides(nodes, rootNodeId);
   const targetParent = pinnedNodes.find((n) => n.nodeId === targetParentId);
   if (!targetParent) return null;
 
   const workingNodes = [...pinnedNodes];
-  const workingSideMap = new Map(sideMap);
   const boundedClipboard = clipboardNodes.slice(0, remainingCapacity);
   const truncated = clipboardNodes.length > remainingCapacity;
 
@@ -432,12 +417,9 @@ export function pasteSubtreeNodes(
     idMap.set(item.localId, newNodeId);
 
     let colorIndex: number;
-    let side: 'LEFT' | 'RIGHT' | undefined;
 
     if (mappedParentId === rootNodeId) {
       colorIndex = pickLeastUsedColorIndex(workingNodes, rootNodeId);
-      side = pickBalancedNewSide(workingSideMap);
-      workingSideMap.set(newNodeId, side);
     } else if (colorMap.has(mappedParentId)) {
       colorIndex = colorMap.get(mappedParentId)!;
     } else {
@@ -454,7 +436,6 @@ export function pasteSubtreeNodes(
       text,
       orderIndex: getNextOrderIndex(mappedParentId),
       colorIndex,
-      ...(side ? { side } : {}),
       ...(safeUrl ? { url: safeUrl } : {}),
     };
 
@@ -464,8 +445,13 @@ export function pasteSubtreeNodes(
     }
   }
 
+  // Balance any newly pasted depth-1 subtrees by their full vertical height
+  // while keeping pre-existing pinned depth-1 branches stable
+  const finalNodes =
+    targetParentId === rootNodeId ? pinDepth1Sides(workingNodes, rootNodeId).nodes : workingNodes;
+
   return {
-    nodes: workingNodes,
+    nodes: finalNodes,
     pastedRootIds,
     pastedCount: boundedClipboard.length,
     truncated,

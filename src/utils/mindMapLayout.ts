@@ -5,11 +5,17 @@ import {
   type LayoutNode,
   type MindNode,
 } from '../types/mindmap';
-import { getChildren, resolveDepth1Sides } from './mindMapTree';
+import { stripInlineEmphasisMarkers } from './nodeTextFormatting';
 
 export const LEVEL_HORIZONTAL_GAP = 54;
 export const SIBLING_VERTICAL_GAP = 14;
 export const DEPTH1_EXTRA_VERTICAL_GAP = 8;
+
+function getOrderedChildren(nodes: MindNode[], parentId: string): MindNode[] {
+  return nodes
+    .filter((n) => n.parentId === parentId)
+    .sort((a, b) => a.orderIndex - b.orderIndex);
+}
 
 const ROOT_MIN_WIDTH = 136;
 const ROOT_MAX_WIDTH = 300;
@@ -32,38 +38,38 @@ export interface BranchBoxMetrics {
 
 export function getBranchBoxMetrics(depth: number): BranchBoxMetrics {
   // Single-line nodes across all depths share the exact same centerline offset:
-  //   lineY - centerY = (lineHeight + labelTopOffset + labelBottomClearance) / 2 - strokeOffset = +11.5px
+  //   lineY - centerY = (lineHeight + labelTopOffset + labelBottomClearance) / 2 - strokeOffset = +12.5px
   // This preserves symmetric top/bottom ribbon tapering on horizontal chains while keeping
-  // each label resting closely (~2.5-3.5px) right above its own branch underline.
+  // each label resting closely right above its own branch underline without colliding with thicker trunks.
   if (depth <= 1) {
-    // 1-line height = 21 + 2 + 9 = 32; 32 / 2 - 4.5 = +11.5px; lineY - labelBottom = 4.5px (rMid = 4.21px)
+    // 1-line height = 21 + 4 + 12 = 37; 37 / 2 - 6.0 = +12.5px; lineY - labelBottom = 6.0px (rMid = 5.70px)
     return {
       fontSize: 15,
       fontWeight: 700,
       lineHeight: 21,
-      labelTopOffset: 2,
-      labelBottomClearance: 9,
-      strokeOffset: 4.5,
+      labelTopOffset: 4,
+      labelBottomClearance: 12,
+      strokeOffset: 6.0,
     };
   }
   if (depth === 2) {
-    // 1-line height = 19 + 4 + 5 = 28; 28 / 2 - 2.5 = +11.5px; lineY - labelBottom = 2.5px (rMid = 2.50px)
+    // 1-line height = 19 + 6 + 6 = 31; 31 / 2 - 3.0 = +12.5px; lineY - labelBottom = 3.0px (rMid = 2.84px)
     return {
       fontSize: 14,
       fontWeight: 500,
       lineHeight: 19,
-      labelTopOffset: 4,
-      labelBottomClearance: 5,
-      strokeOffset: 2.5,
+      labelTopOffset: 6,
+      labelBottomClearance: 6,
+      strokeOffset: 3.0,
     };
   }
   // depth >= 3:
-  // 1-line height = 19 + 4 + 4 = 27; 27 / 2 - 2.0 = +11.5px; lineY - labelBottom = 2.0px (rMid <= 1.64px)
+  // 1-line height = 19 + 6 + 4 = 29; 29 / 2 - 2.0 = +12.5px; lineY - labelBottom = 2.0px (rMid <= 1.52px)
   return {
     fontSize: 14,
     fontWeight: 500,
     lineHeight: 19,
-    labelTopOffset: 4,
+    labelTopOffset: 6,
     labelBottomClearance: 4,
     strokeOffset: 2.0,
   };
@@ -109,9 +115,9 @@ function measureTextLineWidth(text: string, font: string): number {
 
 export function getBranchThicknessAtDepth(depth: number): number {
   const d = Math.max(0, depth);
-  // Smooth continuous geometric taper across depths:
-  // d=0 (root): 11.2px -> d=1: 6.4px -> d=2: 4.0px -> d=3: 2.75px -> d=4: 2.1px -> 1.6px+
-  return 1.5 + 9.7 * Math.pow(0.505, d);
+  // High-contrast smooth geometric taper from bold root trunk to delicate leaf twigs:
+  // d=0 (root): 17.0px -> d=1: 8.25px -> d=2: 4.23px -> d=3: 2.38px -> d=4: 1.53px -> d=5: 1.13px -> 0.8px+
+  return 0.8 + 16.2 * Math.pow(0.46, d);
 }
 
 export function getBranchStrokeWidth(depth: number, isSelected: boolean): number {
@@ -126,7 +132,8 @@ function measureNodeBox(
   depth: number,
   hasLink = false
 ): { width: number; height: number } {
-  const displayText = text.length > 0 ? text : ' ';
+  const plainText = stripInlineEmphasisMarkers(text);
+  const displayText = plainText.length > 0 ? plainText : ' ';
   const fontFamily = '"Noto Sans JP", "Plus Jakarta Sans", sans-serif';
   const linkReserve = hasLink ? LINK_ICON_RESERVE : 0;
 
@@ -205,7 +212,7 @@ function buildMeasureTree(
 ): MeasureTree {
   visited.add(node.nodeId);
   const box = measureNodeBox(node.text, depth, Boolean(node.url));
-  const rawChildren = getChildren(nodes, node.nodeId).filter((c) => !visited.has(c.nodeId));
+  const rawChildren = getOrderedChildren(nodes, node.nodeId).filter((c) => !visited.has(c.nodeId));
   const children = rawChildren.map((child) => buildMeasureTree(nodes, child, depth + 1, visited));
 
   if (children.length === 0) {
@@ -281,12 +288,20 @@ function layoutSubtree(
   }
 }
 
-export function buildBranchPath(parent: LayoutNode, child: LayoutNode): string {
+export function buildBranchPath(
+  parent: LayoutNode,
+  child: LayoutNode,
+  isLeaf = false,
+  layoutMode: LayoutMode = 'BALANCED'
+): string {
+  const isRadialRootEdge = layoutMode === 'RADIAL' && parent.depth === 0;
   const startX =
     parent.depth === 0
-      ? child.side === 'LEFT'
-        ? parent.x + 12
-        : parent.x + parent.width - 12
+      ? isRadialRootEdge
+        ? parent.x + parent.width / 2
+        : child.side === 'LEFT'
+          ? parent.x + 12
+          : parent.x + parent.width - 12
       : parent.anchorOutX;
   const startY = parent.depth === 0 ? parent.y + parent.height / 2 : parent.lineY;
 
@@ -295,13 +310,16 @@ export function buildBranchPath(parent: LayoutNode, child: LayoutNode): string {
   const endLineX = child.anchorOutX;
 
   const dx = endCurveX - startX;
+  const dy = endCurveY - startY;
   const dir = child.side === 'LEFT' ? -1 : 1;
 
   // Seamless thickness continuity:
-  // startWidth equals the parent's exact endWidth, and endWidth equals children's exact startWidth
+  // startWidth equals the parent's exact endWidth; non-leaf endWidth equals children's startWidth;
+  // terminal leaf nodes taper further toward a fine organic tip.
   const wStart = getBranchThicknessAtDepth(Math.max(0, child.depth - 1));
-  const wEnd = getBranchThicknessAtDepth(child.depth);
-  const wMid = wStart * 0.42 + wEnd * 0.58;
+  const wJointEnd = getBranchThicknessAtDepth(child.depth);
+  const wMid = wStart * 0.36 + wJointEnd * 0.64;
+  const wEnd = isLeaf ? Math.max(0.75, wJointEnd * 0.65) : wJointEnd;
 
   const rStart = wStart / 2;
   const rMid = wMid / 2;
@@ -309,14 +327,30 @@ export function buildBranchPath(parent: LayoutNode, child: LayoutNode): string {
 
   const p0x = startX;
   const p0y = startY;
-  const p1x = startX + dx * 0.48;
-  const p1y = startY;
-  const p2x = startX + dx * 0.52;
-  const p2y = endCurveY;
+  let p1x: number;
+  let p1y: number;
+  let p2x: number;
+  let p2y: number;
+
+  if (isRadialRootEdge) {
+    // Launch radially out of the central root hub along the spoke direction, then glide
+    // horizontally into the depth-1 node underline with zero kink.
+    const absDx = Math.abs(dx);
+    const leadIn = Math.min(64, Math.min(absDx * 0.55, Math.max(24, absDx * 0.46)));
+    p1x = startX + dx * 0.34;
+    p1y = startY + dy * 0.64;
+    p2x = endCurveX - dir * leadIn;
+    p2y = endCurveY;
+  } else {
+    p1x = startX + dx * 0.48;
+    p1y = startY;
+    p2x = startX + dx * 0.52;
+    p2y = endCurveY;
+  }
   const p3x = endCurveX;
   const p3y = endCurveY;
 
-  const SAMPLES = 16;
+  const SAMPLES = isRadialRootEdge ? 20 : 16;
   const topPoints: Array<[number, number]> = [];
   const bottomPoints: Array<[number, number]> = [];
 
@@ -393,6 +427,342 @@ export function buildBranchPath(parent: LayoutNode, child: LayoutNode): string {
   return parts.join(' ');
 }
 
+const BALANCE_DIFF_EPS = 0.5;
+const EXACT_PARTITION_LIMIT = 18;
+
+interface BalanceScore {
+  diff: number;
+  flips: number;
+  firstOnRight: number;
+  rightHeavier: number;
+  countDiff: number;
+  transitions: number;
+}
+
+function calcSideGroupHeight(heightSum: number, count: number, gap: number): number {
+  return count <= 0 ? 0 : heightSum + gap * (count - 1);
+}
+
+function isBetterBalanceScore(candidate: BalanceScore, best: BalanceScore): boolean {
+  if (candidate.diff + BALANCE_DIFF_EPS < best.diff) return true;
+  if (best.diff + BALANCE_DIFF_EPS < candidate.diff) return false;
+  if (candidate.flips !== best.flips) return candidate.flips < best.flips;
+  if (candidate.firstOnRight !== best.firstOnRight) {
+    return candidate.firstOnRight < best.firstOnRight;
+  }
+  if (candidate.rightHeavier !== best.rightHeavier) {
+    return candidate.rightHeavier < best.rightHeavier;
+  }
+  if (candidate.countDiff !== best.countDiff) return candidate.countDiff < best.countDiff;
+  return candidate.transitions < best.transitions;
+}
+
+function evaluateBranchSides(
+  branches: MeasureTree[],
+  sides: Array<'LEFT' | 'RIGHT'>,
+  gap: number
+): BalanceScore {
+  let rightSum = 0;
+  let rightCount = 0;
+  let leftSum = 0;
+  let leftCount = 0;
+  let flips = 0;
+  let transitions = 0;
+
+  for (let i = 0; i < branches.length; i++) {
+    const side = sides[i];
+    const b = branches[i];
+    if (side === 'LEFT') {
+      leftSum += b.subtreeHeight;
+      leftCount += 1;
+    } else {
+      rightSum += b.subtreeHeight;
+      rightCount += 1;
+    }
+    if ((b.node.side === 'LEFT' || b.node.side === 'RIGHT') && b.node.side !== side) {
+      flips += 1;
+    }
+    if (i > 0 && sides[i - 1] !== side) {
+      transitions += 1;
+    }
+  }
+
+  const rightH = calcSideGroupHeight(rightSum, rightCount, gap);
+  const leftH = calcSideGroupHeight(leftSum, leftCount, gap);
+
+  return {
+    diff: Math.abs(rightH - leftH),
+    flips,
+    firstOnRight: branches.length > 0 && sides[0] === 'RIGHT' ? 0 : 1,
+    rightHeavier: rightH >= leftH - BALANCE_DIFF_EPS ? 0 : 1,
+    countDiff: Math.abs(rightCount - leftCount),
+    transitions,
+  };
+}
+
+function partitionDepth1Branches(
+  branches: MeasureTree[],
+  respectPinned: boolean
+): Map<string, 'LEFT' | 'RIGHT'> {
+  const sideMap = new Map<string, 'LEFT' | 'RIGHT'>();
+  const n = branches.length;
+  if (n === 0) return sideMap;
+
+  const gap = SIBLING_VERTICAL_GAP + DEPTH1_EXTRA_VERTICAL_GAP;
+  const fixedSides: Array<'LEFT' | 'RIGHT' | null> = new Array(n).fill(null);
+  const freeIndices: number[] = [];
+
+  let fixedRightSum = 0;
+  let fixedRightCount = 0;
+  let fixedLeftSum = 0;
+  let fixedLeftCount = 0;
+
+  for (let i = 0; i < n; i++) {
+    const pinned = branches[i].node.side;
+    if (respectPinned && (pinned === 'LEFT' || pinned === 'RIGHT')) {
+      fixedSides[i] = pinned;
+      if (pinned === 'LEFT') {
+        fixedLeftSum += branches[i].subtreeHeight;
+        fixedLeftCount += 1;
+      } else {
+        fixedRightSum += branches[i].subtreeHeight;
+        fixedRightCount += 1;
+      }
+    } else {
+      freeIndices.push(i);
+    }
+  }
+
+  if (freeIndices.length === 0) {
+    for (let i = 0; i < n; i++) {
+      sideMap.set(branches[i].node.nodeId, fixedSides[i] ?? 'RIGHT');
+    }
+    return sideMap;
+  }
+
+  // Seed with LPT (tallest-first) greedy assignment for immediate strong upper bound
+  const greedySides: Array<'LEFT' | 'RIGHT'> = fixedSides.map((s) => s ?? 'RIGHT');
+  let gRightSum = fixedRightSum;
+  let gRightCount = fixedRightCount;
+  let gLeftSum = fixedLeftSum;
+  let gLeftCount = fixedLeftCount;
+
+  const sortedFreeByHeight = [...freeIndices].sort((a, b) => {
+    const dh = branches[b].subtreeHeight - branches[a].subtreeHeight;
+    if (Math.abs(dh) > 0.01) return dh;
+    return a - b;
+  });
+
+  for (const idx of sortedFreeByHeight) {
+    const h = branches[idx].subtreeHeight;
+    const nextRightH = calcSideGroupHeight(gRightSum + h, gRightCount + 1, gap);
+    const curLeftH = calcSideGroupHeight(gLeftSum, gLeftCount, gap);
+    const diffIfRight = Math.abs(nextRightH - curLeftH);
+
+    const curRightH = calcSideGroupHeight(gRightSum, gRightCount, gap);
+    const nextLeftH = calcSideGroupHeight(gLeftSum + h, gLeftCount + 1, gap);
+    const diffIfLeft = Math.abs(curRightH - nextLeftH);
+
+    let choose: 'LEFT' | 'RIGHT';
+    if (diffIfRight + BALANCE_DIFF_EPS < diffIfLeft) {
+      choose = 'RIGHT';
+    } else if (diffIfLeft + BALANCE_DIFF_EPS < diffIfRight) {
+      choose = 'LEFT';
+    } else if (branches[idx].node.side === 'LEFT' || branches[idx].node.side === 'RIGHT') {
+      choose = branches[idx].node.side;
+    } else {
+      choose = curRightH <= curLeftH + BALANCE_DIFF_EPS ? 'RIGHT' : 'LEFT';
+    }
+
+    greedySides[idx] = choose;
+    if (choose === 'LEFT') {
+      gLeftSum += h;
+      gLeftCount += 1;
+    } else {
+      gRightSum += h;
+      gRightCount += 1;
+    }
+  }
+
+  let bestSides = [...greedySides];
+  let bestScore = evaluateBranchSides(branches, bestSides, gap);
+
+  if (freeIndices.length <= EXACT_PARTITION_LIMIT) {
+    // Exact branch-and-bound DFS over free branches (sorted tallest-first for aggressive pruning)
+    const order = sortedFreeByHeight;
+    const m = order.length;
+    const suffixHeightSum = new Array<number>(m + 1).fill(0);
+    for (let i = m - 1; i >= 0; i--) {
+      suffixHeightSum[i] = suffixHeightSum[i + 1] + branches[order[i]].subtreeHeight;
+    }
+
+    const workingSides: Array<'LEFT' | 'RIGHT'> = [...bestSides];
+
+    const dfs = (
+      pos: number,
+      rSum: number,
+      rCount: number,
+      lSum: number,
+      lCount: number
+    ) => {
+      if (pos === m) {
+        const rH = calcSideGroupHeight(rSum, rCount, gap);
+        const lH = calcSideGroupHeight(lSum, lCount, gap);
+        const diff = Math.abs(rH - lH);
+        if (diff > bestScore.diff + BALANCE_DIFF_EPS) return;
+        const score = evaluateBranchSides(branches, workingSides, gap);
+        if (isBetterBalanceScore(score, bestScore)) {
+          bestScore = score;
+          bestSides = [...workingSides];
+        }
+        return;
+      }
+
+      const rH = calcSideGroupHeight(rSum, rCount, gap);
+      const lH = calcSideGroupHeight(lSum, lCount, gap);
+      const maxGain = suffixHeightSum[pos] + gap * (m - pos);
+      if (Math.abs(rH - lH) - maxGain > bestScore.diff + BALANCE_DIFF_EPS) {
+        return;
+      }
+
+      const idx = order[pos];
+      const h = branches[idx].subtreeHeight;
+      const preferRightFirst = rH <= lH;
+
+      if (preferRightFirst) {
+        workingSides[idx] = 'RIGHT';
+        dfs(pos + 1, rSum + h, rCount + 1, lSum, lCount);
+        workingSides[idx] = 'LEFT';
+        dfs(pos + 1, rSum, rCount, lSum + h, lCount + 1);
+      } else {
+        workingSides[idx] = 'LEFT';
+        dfs(pos + 1, rSum, rCount, lSum + h, lCount + 1);
+        workingSides[idx] = 'RIGHT';
+        dfs(pos + 1, rSum + h, rCount + 1, lSum, lCount);
+      }
+    };
+
+    dfs(0, fixedRightSum, fixedRightCount, fixedLeftSum, fixedLeftCount);
+  } else {
+    // Local search (1-move & 2-swap hill climbing) for very wide maps (> 18 depth-1 branches)
+    const candidateSides = [...bestSides];
+    for (let pass = 0; pass < 40; pass++) {
+      let improved = false;
+
+      // 1-branch move
+      for (const idx of freeIndices) {
+        const prev = candidateSides[idx];
+        candidateSides[idx] = prev === 'RIGHT' ? 'LEFT' : 'RIGHT';
+        const score = evaluateBranchSides(branches, candidateSides, gap);
+        if (isBetterBalanceScore(score, bestScore)) {
+          bestScore = score;
+          bestSides = [...candidateSides];
+          improved = true;
+        } else {
+          candidateSides[idx] = prev;
+        }
+      }
+
+      // 2-branch swap across opposite sides
+      for (let a = 0; a < freeIndices.length; a++) {
+        const i = freeIndices[a];
+        for (let b = a + 1; b < freeIndices.length; b++) {
+          const j = freeIndices[b];
+          if (candidateSides[i] === candidateSides[j]) continue;
+          const prevI = candidateSides[i];
+          const prevJ = candidateSides[j];
+          candidateSides[i] = prevJ;
+          candidateSides[j] = prevI;
+          const score = evaluateBranchSides(branches, candidateSides, gap);
+          if (isBetterBalanceScore(score, bestScore)) {
+            bestScore = score;
+            bestSides = [...candidateSides];
+            improved = true;
+          } else {
+            candidateSides[i] = prevI;
+            candidateSides[j] = prevJ;
+          }
+        }
+      }
+
+      if (!improved) break;
+    }
+  }
+
+  for (let i = 0; i < n; i++) {
+    sideMap.set(branches[i].node.nodeId, bestSides[i]);
+  }
+  return sideMap;
+}
+
+export function resolveBalancedDepth1Sides(
+  nodes: MindNode[],
+  rootNodeId: string,
+  options?: { respectPinned?: boolean }
+): Map<string, 'LEFT' | 'RIGHT'> {
+  const root = nodes.find((n) => n.nodeId === rootNodeId) ?? nodes[0];
+  if (!root) return new Map();
+  const visited = new Set<string>();
+  const tree = buildMeasureTree(nodes, root, 0, visited);
+  return partitionDepth1Branches(tree.children, options?.respectPinned ?? true);
+}
+
+export function measureDepth1SideHeights(
+  nodes: MindNode[],
+  rootNodeId: string,
+  sideMap: Map<string, 'LEFT' | 'RIGHT'>
+): { leftHeight: number; rightHeight: number; leftCount: number; rightCount: number } {
+  const root = nodes.find((n) => n.nodeId === rootNodeId) ?? nodes[0];
+  if (!root) {
+    return { leftHeight: 0, rightHeight: 0, leftCount: 0, rightCount: 0 };
+  }
+  const visited = new Set<string>();
+  const tree = buildMeasureTree(nodes, root, 0, visited);
+  const gap = SIBLING_VERTICAL_GAP + DEPTH1_EXTRA_VERTICAL_GAP;
+
+  let leftSum = 0;
+  let leftCount = 0;
+  let rightSum = 0;
+  let rightCount = 0;
+
+  for (const child of tree.children) {
+    if (sideMap.get(child.node.nodeId) === 'LEFT') {
+      leftSum += child.subtreeHeight;
+      leftCount += 1;
+    } else {
+      rightSum += child.subtreeHeight;
+      rightCount += 1;
+    }
+  }
+
+  return {
+    leftHeight: calcSideGroupHeight(leftSum, leftCount, gap),
+    rightHeight: calcSideGroupHeight(rightSum, rightCount, gap),
+    leftCount,
+    rightCount,
+  };
+}
+
+export function rebalanceDepth1Sides(nodes: MindNode[], rootNodeId: string): MindNode[] {
+  const optimalSideMap = resolveBalancedDepth1Sides(nodes, rootNodeId, {
+    respectPinned: false,
+  });
+  return nodes.map((n) => {
+    if (n.parentId === rootNodeId) {
+      const side = optimalSideMap.get(n.nodeId);
+      if (side && n.side !== side) {
+        return { ...n, side };
+      }
+      return n;
+    }
+    if (n.side !== undefined) {
+      const { side: _removed, ...rest } = n;
+      return rest;
+    }
+    return n;
+  });
+}
+
 export interface ComputedLayout {
   nodes: LayoutNode[];
   nodeMap: Map<string, LayoutNode>;
@@ -445,9 +815,9 @@ export function computeMindMapLayout(
   if (layoutMode === 'RIGHT') {
     rightBranches = tree.children;
   } else {
-    // BALANCED: keep each depth-1 branch on its pinned/stable side and preserve vertical order
-    // (never flip existing nodes left/right or swap vertical order when subtrees grow or siblings are added)
-    const sideMap = resolveDepth1Sides(nodes, root.nodeId);
+    // BALANCED: keep pinned depth-1 branches stable while optimally balancing unpinned
+    // branches by actual vertical subtree height
+    const sideMap = partitionDepth1Branches(tree.children, true);
     for (const child of tree.children) {
       if (sideMap.get(child.node.nodeId) === 'LEFT') {
         leftBranches.push(child);
@@ -475,23 +845,76 @@ export function computeMindMapLayout(
     }
   };
 
-  layoutSideGroup(rightBranches, 'RIGHT');
-  layoutSideGroup(leftBranches, 'LEFT');
+  const layoutRadialSideGroup = (branches: MeasureTree[], side: 'RIGHT' | 'LEFT') => {
+    const k = branches.length;
+    if (k === 0) return;
+
+    const baseGap = depth1Gap + 6;
+    const sumHeights = branches.reduce((acc, b) => acc + b.subtreeHeight, 0);
+    const naturalHeight = sumHeights + baseGap * Math.max(0, k - 1);
+
+    // Ensure shallow radial maps still fan out smoothly above & below the central hub
+    const minRadialSpan = k <= 1 ? 0 : Math.min(540, (k - 1) * 96 + 72);
+    const gap =
+      k > 1 && naturalHeight < minRadialSpan
+        ? baseGap + (minRadialSpan - naturalHeight) / (k - 1)
+        : baseGap;
+    const totalHeight = sumHeights + gap * Math.max(0, k - 1);
+    const sideHalfSpan = Math.max(115, totalHeight / 2);
+
+    const rxMax = tree.width / 2 + 104;
+    const rxMin = 30;
+    const rootExclX = tree.width / 2 + 54;
+    const rootExclY = tree.height / 2 + 34;
+
+    let cursorY = -totalHeight / 2;
+    for (const branch of branches) {
+      const centerY = cursorY + branch.subtreeHeight / 2;
+      const u = k <= 1 ? 0 : Math.max(-1, Math.min(1, centerY / sideHalfSpan));
+      const arcFactor = Math.sqrt(Math.max(0, 1 - 0.9 * u * u));
+      const arcX = rxMin + (rxMax - rxMin) * arcFactor;
+
+      const clearThresholdY = rootExclY + branch.height / 2;
+      let clearRootX = rxMin;
+      if (Math.abs(centerY) < clearThresholdY) {
+        const ty = centerY / clearThresholdY;
+        clearRootX = rootExclX * Math.sqrt(Math.max(0, 1 - ty * ty)) + 18;
+      }
+
+      const distX = Math.max(arcX, clearRootX, 60);
+      const startX = side === 'RIGHT' ? distX : -distX;
+      layoutSubtree(branch, side, startX, centerY, nodeMap);
+      cursorY += branch.subtreeHeight + gap;
+    }
+  };
+
+  if (layoutMode === 'RADIAL') {
+    layoutRadialSideGroup(rightBranches, 'RIGHT');
+    layoutRadialSideGroup(leftBranches, 'LEFT');
+  } else {
+    layoutSideGroup(rightBranches, 'RIGHT');
+    layoutSideGroup(leftBranches, 'LEFT');
+  }
 
   const layoutNodes = Array.from(nodeMap.values());
+  const parentIdsWithChildren = new Set<string>();
+  for (const ln of layoutNodes) {
+    if (ln.node.parentId) parentIdsWithChildren.add(ln.node.parentId);
+  }
   const edges: LayoutEdge[] = [];
 
   for (const layoutNode of layoutNodes) {
     if (layoutNode.depth === 0 || !layoutNode.node.parentId) continue;
     const parent = nodeMap.get(layoutNode.node.parentId);
     if (!parent) continue;
+    const isLeaf = !parentIdsWithChildren.has(layoutNode.node.nodeId);
     edges.push({
       id: `${parent.node.nodeId}->${layoutNode.node.nodeId}`,
       parentId: parent.node.nodeId,
       childId: layoutNode.node.nodeId,
       depth: layoutNode.depth,
       colorIndex: layoutNode.colorIndex,
-      path: buildBranchPath(parent, layoutNode),
+      path: buildBranchPath(parent, layoutNode, isLeaf, layoutMode),
     });
   }
 

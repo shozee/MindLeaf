@@ -9,6 +9,7 @@ import {
 } from '../types/mindmap';
 import { generateNodeId } from './mindMapTree';
 import { extractMarkdownNodeLink } from './nodeLink';
+import { stripInlineEmphasisMarkers } from './nodeTextFormatting';
 
 export interface MarkdownImportResult {
   title: string;
@@ -220,10 +221,9 @@ export function parseMarkdownToMindMap(
 
   assignSubtree(rootId, null);
 
-  const title = (finalNodes[0].text.replace(/\s+/g, ' ').trim() || DEFAULT_ROOT_TEXT).slice(
-    0,
-    MAX_TITLE_LENGTH
-  );
+  const title = (
+    stripInlineEmphasisMarkers(finalNodes[0].text).replace(/\s+/g, ' ').trim() || DEFAULT_ROOT_TEXT
+  ).slice(0, MAX_TITLE_LENGTH);
 
   return {
     title,

@@ -67,3 +67,33 @@
 .safe-bottom {
   padding-bottom: max(env(safe-area-inset-bottom), 0px);
 }
+
+/* Full text-height fluorescent highlighter for inline Markdown emphasis (**word** / *word* / ==word==) */
+.ml-emphasis-marker {
+  font-weight: 700;
+  padding: 0.5px 3px;
+  margin: 0 -1px;
+  border-radius: 4px;
+  background-color: rgba(253, 224, 71, 0.5);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.dark .ml-emphasis-marker {
+  color: #FFFBEB;
+  background-color: rgba(245, 185, 42, 0.32);
+}
+
+.ml-emphasis-marker-root {
+  padding: 0.5px 4px;
+  margin: 0 -1px;
+  border-radius: 4px;
+  background-color: rgba(253, 224, 71, 0.3);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.dark .ml-emphasis-marker-root {
+  background-color: rgba(254, 240, 138, 0.72);
+}
+
